@@ -5,7 +5,7 @@
 // name shared with app.js's prefetcher.
 importScripts('/config.js', '/analytics.js', '/db.js', '/save-lib.js', '/offline-lib.js');
 
-const CACHE_NAME = 'stash-v9';
+const CACHE_NAME = 'stash-v10';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -22,7 +22,8 @@ const STATIC_ASSETS = [
   '/analytics.js',
   '/manifest.json',
   '/icons/icon192.png',
-  '/icons/icon512.png'
+  '/icons/icon512.png',
+  '/icons/logo.svg'
 ];
 
 // Install
