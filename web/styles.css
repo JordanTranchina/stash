@@ -280,7 +280,6 @@ select {
 .logo-icon {
   width: 64px;
   height: 64px;
-  background: var(--primary);
   color: white;
   font-size: var(--text-5xl);
   font-weight: 700;

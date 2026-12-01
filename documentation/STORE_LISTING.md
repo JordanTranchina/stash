@@ -70,8 +70,8 @@ content to the user's Stash read-it-later account.*
 **Privacy policy URL:** link to `documentation/PRIVACY_POLICY.md` on GitHub,
 e.g. `https://github.com/JordanTranchina/stash/blob/main/documentation/PRIVACY_POLICY.md`
 
-**Icon:** `extension/icons/icon128.png` (already produced by
-`generate_icons.py`)
+**Icon:** `extension/icons/icon128.png` (rendered from `web/icons/logo.svg` by
+`scripts/render-icons.js`)
 
 **Screenshots:** reuse or crop from `documentation/screenshots/` (the popup
 itself isn't currently screenshotted — capture `extension/popup.html` open on
