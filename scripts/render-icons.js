@@ -14,7 +14,8 @@ const targets = [
 ];
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(
+    process.env.PW_CHROME_EXECUTABLE ? { executablePath: process.env.PW_CHROME_EXECUTABLE } : {});
   const page = await browser.newPage();
   for (const [out, size] of targets) {
     await page.setViewportSize({ width: size, height: size });
