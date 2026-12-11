@@ -15,6 +15,7 @@ const STATIC_ASSETS = [
   '/app.js',
   '/db.js',
   '/save-lib.js',
+  '/platform.js',
   '/offline-lib.js',
   '/logbuffer.js',
   '/bug-report.js',
