@@ -159,6 +159,7 @@ async function drainPendingSaves() {
     return; // Refresh couldn't reach the network; the next sync tries again
   }
   if (!session) return;
+  self.StashAnalytics?.identify(session.user_id);
 
   let failed = 0;
   for (const { key, data } of pending) {

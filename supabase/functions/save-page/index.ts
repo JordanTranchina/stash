@@ -401,9 +401,14 @@ async function fetchArticleHtml(inputUrl: string): Promise<{ html: string; final
 }
 
 // Markers of a bot-protection challenge page (Cloudflare "Just a moment..." /
-// "Attention Required!", and the generic challenge-platform script). Sites
-// such as Axios and OpenAI serve one of these to every server-side fetch.
-const BOT_WALL_RE = /<title>\s*(?:Just a moment\.\.\.|Attention Required! \| Cloudflare)\s*<\/title>|\/cdn-cgi\/challenge-platform\/|window\._cf_chl_opt/i;
+// "Attention Required!", and the script that runs the challenge). Sites such
+// as Axios and OpenAI serve one of these to many server-side fetches.
+//
+// Match only the challenge's own `orchestrate` script, not every
+// /cdn-cgi/challenge-platform/ path: Cloudflare also adds a passive
+// `/scripts/jsd/main.js` beacon from that folder to ordinary pages, and
+// matching it threw away the full text of real articles (issue #134).
+const BOT_WALL_RE = /<title>\s*(?:Just a moment\.\.\.|Attention Required! \| Cloudflare)\s*<\/title>|\/cdn-cgi\/challenge-platform\/[^"'\s]*orchestrate\/|window\._cf_chl_opt/i;
 
 function isBotWall(html: string): boolean {
   return !!html && BOT_WALL_RE.test(html);
@@ -418,6 +423,24 @@ function waybackRawUrl(snapshotUrl: string | null | undefined): string | null {
   return match ? `https://web.archive.org/web/${match[1]}id_/${match[2]}` : null;
 }
 
+// Query parameters that share sheets and campaigns add to a link. The Internet
+// Archive looks captures up by exact URL, so a link that still carries them
+// (Google Discover adds `?shem=…`) finds nothing even when the clean article
+// URL has been archived.
+const TRACKING_PARAM_RE = /^(?:utm_.*|shem|fbclid|gclid|mc_cid|mc_eid|ref_?|ref_src|igshid)$/i;
+
+function stripTrackingParams(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const tracking = [...parsed.searchParams.keys()].filter((k) => TRACKING_PARAM_RE.test(k));
+    if (!tracking.length) return url;
+    tracking.forEach((k) => parsed.searchParams.delete(k));
+    return parsed.href;
+  } catch {
+    return url;
+  }
+}
+
 // When the origin blocks us (bot wall, 403, paywall), read the Internet
 // Archive's newest capture of the same page so the save still gets its text.
 // This needs no key, but only works once the page has been archived.
@@ -425,7 +448,7 @@ function waybackRawUrl(snapshotUrl: string | null | undefined): string | null {
 async function fetchBlockedArticleHtml(url: string): Promise<string> {
   try {
     const lookup = await fetch(
-      `https://archive.org/wayback/available?url=${encodeURIComponent(url)}`,
+      `https://archive.org/wayback/available?url=${encodeURIComponent(stripTrackingParams(url))}`,
       { signal: AbortSignal.timeout(8000) },
     );
     if (!lookup.ok) return "";

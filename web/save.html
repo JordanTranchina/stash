@@ -469,6 +469,7 @@
       const { data } = await supabaseClient.auth.getSession();
       const session = data && data.session;
       if (!session) return null;
+      window.StashAnalytics?.identify?.(session.user.id);
       try {
         await window.StashDB.saveSession({
           access_token: session.access_token,

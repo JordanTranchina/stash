@@ -17,7 +17,7 @@ if (typeof SentryLite !== 'undefined') {
 }
 
 if (typeof StashAnalytics !== 'undefined') {
-  StashAnalytics.init(CONFIG.POSTHOG_API_KEY, CONFIG.POSTHOG_HOST, CONFIG.USER_ID);
+  StashAnalytics.init(CONFIG.POSTHOG_API_KEY, CONFIG.POSTHOG_HOST);
 }
 
 let supabase = null;
@@ -60,6 +60,11 @@ async function getClient() {
   return supabase;
 }
 
+// Attribute analytics to the signed-in user (null = signed out).
+function identifyUser(userId) {
+  if (typeof StashAnalytics !== 'undefined') StashAnalytics.identify(userId);
+}
+
 // Resolves to the signed-in user's id, refreshing an expired token first.
 // Throws with SIGN_IN_MESSAGE when there is no session to work with, so
 // callers surface a clear state instead of a silent failure.
@@ -69,6 +74,7 @@ async function requireUserId() {
   if (!token || !client.userId) {
     throw new Error(SIGN_IN_MESSAGE);
   }
+  identifyUser(client.userId);
   return client.userId;
 }
 
@@ -155,6 +161,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   } else if (info.menuItemId === 'sign-out') {
     const client = await getClient();
     await client.signOut();
+    identifyUser(null);
     if (tab && tab.id) {
       showToast(tab.id, 'Signed out of Stash', false);
     }
@@ -237,6 +244,7 @@ async function submitBugReport(payload) {
   }
 
   const result = await client.callFunction('report-bug', fd);
+  identifyUser(client.userId);
   if (typeof StashAnalytics !== 'undefined') {
     StashAnalytics.capture('bug_report_submitted', { source: 'extension', queued: false });
   }
@@ -446,6 +454,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     (async () => {
       const client = await getClient();
       await client.signOut();
+      identifyUser(null);
       sendResponse({ success: true });
     })();
     return true;

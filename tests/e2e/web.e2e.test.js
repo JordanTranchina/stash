@@ -343,3 +343,23 @@ describe('Stash Web App — Invite Friends', () => {
     expect(await page.$eval('#invite-email', (e) => e.disabled)).toBe(true);
   });
 });
+
+describe('Search without a session (STASH-N)', () => {
+  test('does nothing instead of throwing when nobody is signed in', async () => {
+    const errors = [];
+    const onError = (err) => errors.push(err.message);
+    page.on('pageerror', onError);
+    await page.goto(INDEX_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => window.stashApp && window.stashApp.authBootstrapped);
+
+    await page.evaluate(() => {
+      const input = document.getElementById('search-input');
+      input.value = 'claude';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await new Promise((r) => setTimeout(r, 600)); // past the 300ms debounce
+    page.off('pageerror', onError);
+
+    expect(errors.filter((m) => m.includes("reading 'id'"))).toEqual([]);
+  });
+});
