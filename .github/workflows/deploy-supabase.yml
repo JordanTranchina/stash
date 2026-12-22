@@ -21,7 +21,16 @@ on:
     branches: [main]
     paths:
       - "supabase/**"
+      # A change to this file redeploys the functions, so a fix to a broken
+      # deploy also ships whatever that deploy left behind.
+      - ".github/workflows/deploy-supabase.yml"
   workflow_dispatch: {}
+
+# Pinned: with `latest`, CLI v3 broke this workflow without any change here. It
+# asks for confirmation before a hosted change (--yes answers; merging to main is
+# the approval) and `db push` targets a local database unless given --remote.
+env:
+  SUPABASE_CLI_VERSION: 3.8.0
 
 concurrency:
   group: deploy-supabase
@@ -63,7 +72,7 @@ jobs:
           echo "Changed files:"
           echo "$CHANGED"
 
-          if echo "$CHANGED" | grep -q '^supabase/functions/'; then
+          if echo "$CHANGED" | grep -qE '^(supabase/functions/|\.github/workflows/deploy-supabase\.yml$)'; then
             echo "functions=true" >> "$GITHUB_OUTPUT"
           else
             echo "functions=false" >> "$GITHUB_OUTPUT"
@@ -86,12 +95,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: ${{ env.SUPABASE_CLI_VERSION }}
       # Explicit list, not "deploy everything under supabase/functions/" —
       # save-kindle is still deployed in production from before it was
       # deleted from this repo; an unqualified deploy wouldn't touch it
       # either way (deploy only pushes named/present functions), but naming
-      - run: supabase functions deploy save-page podcast-rss podcast-chapters report-bug request-podcast --project-ref ${{ vars.SUPABASE_PROJECT_ID }}
+      - run: supabase functions deploy save-page podcast-rss podcast-chapters report-bug request-podcast --remote=${{ vars.SUPABASE_PROJECT_ID }} --yes
 
   deploy-migrations:
     name: Push database migrations
@@ -105,12 +114,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
-      - run: supabase link --project-ref ${{ vars.SUPABASE_PROJECT_ID }}
+          version: ${{ env.SUPABASE_CLI_VERSION }}
+      - run: supabase link --project-ref ${{ vars.SUPABASE_PROJECT_ID }} --yes
       # Every migration in this repo is written to be safe to re-run (see
       # the "Idempotent" note at the top of each file), so a push that
       # re-applies an already-applied migration is a no-op, not an error.
-      - run: supabase db push
+      - run: supabase db push --remote --yes
 
   summary:
     needs: [changes, deploy-functions, deploy-migrations]
