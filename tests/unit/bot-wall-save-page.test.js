@@ -14,14 +14,31 @@
 
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
+
 // ---------------------------------------------------------------------------
 // Helpers mirrored from supabase/functions/save-page/index.ts
 // ---------------------------------------------------------------------------
 
-const BOT_WALL_RE = /<title>\s*(?:Just a moment\.\.\.|Attention Required! \| Cloudflare)\s*<\/title>|\/cdn-cgi\/challenge-platform\/|window\._cf_chl_opt/i;
+const BOT_WALL_RE = /<title>\s*(?:Just a moment\.\.\.|Attention Required! \| Cloudflare)\s*<\/title>|\/cdn-cgi\/challenge-platform\/[^"'\s]*orchestrate\/|window\._cf_chl_opt/i;
 
 function isBotWall(html) {
   return !!html && BOT_WALL_RE.test(html);
+}
+
+const TRACKING_PARAM_RE = /^(?:utm_.*|shem|fbclid|gclid|mc_cid|mc_eid|ref_?|ref_src|igshid)$/i;
+
+function stripTrackingParams(url) {
+  try {
+    const parsed = new URL(url);
+    const tracking = [...parsed.searchParams.keys()].filter((k) => TRACKING_PARAM_RE.test(k));
+    if (!tracking.length) return url;
+    tracking.forEach((k) => parsed.searchParams.delete(k));
+    return parsed.href;
+  } catch {
+    return url;
+  }
 }
 
 function waybackRawUrl(snapshotUrl) {
@@ -48,6 +65,14 @@ describe('isBotWall', () => {
     expect(isBotWall(html)).toBe(true);
   });
 
+  // Cloudflare injects this passive beacon into ordinary 200 pages (seen on
+  // every.to, openai.com, marktechpost.com and ghacks.net). Treating it as a
+  // wall dropped the article text from the save.
+  test('does not flag an article that carries the Cloudflare JS beacon', () => {
+    const html = "<html><head><title>Skydive Review | Every</title></head><body><article><p>Real text.</p></article><script>window.__CF$cv$params={r:'a6e2'};var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6e2';</script></body></html>";
+    expect(isBotWall(html)).toBe(false);
+  });
+
   test('does not flag a normal article', () => {
     const html = '<html><head><title>Introducing GPT-5</title></head><body><article><p>Just a moment... we want to explain Cloudflare.</p></article></body></html>';
     expect(isBotWall(html)).toBe(false);
@@ -72,4 +97,27 @@ describe('waybackRawUrl', () => {
   test.each([null, undefined, '', 'https://example.com/not-wayback'])('returns null for %p', (input) => {
     expect(waybackRawUrl(input)).toBeNull();
   });
+});
+
+describe('stripTrackingParams', () => {
+  test('drops the Google Discover shem parameter so the archive lookup matches', () => {
+    expect(stripTrackingParams('https://openai.com/index/fast/?shem=dsdf,sharefoc,,sh/x/discover/m1/4'))
+      .toBe('https://openai.com/index/fast/');
+  });
+
+  test('keeps parameters that identify the article', () => {
+    expect(stripTrackingParams('https://example.com/story?id=42&utm_source=x&fbclid=y'))
+      .toBe('https://example.com/story?id=42');
+  });
+
+  test('leaves a clean URL exactly as it was', () => {
+    expect(stripTrackingParams('https://example.com/a?b=c%20d')).toBe('https://example.com/a?b=c%20d');
+  });
+});
+
+test('the mirrored patterns match the Edge Function source', () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'supabase', 'functions', 'save-page', 'index.ts'), 'utf8');
+  expect(source).toContain(`const BOT_WALL_RE = ${BOT_WALL_RE};`);
+  expect(source).toContain(`const TRACKING_PARAM_RE = ${TRACKING_PARAM_RE};`);
 });
