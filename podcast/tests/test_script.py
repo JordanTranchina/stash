@@ -298,6 +298,113 @@ class TestMainFailsLoudly:
 # run() – Sentry reporting on fatal errors
 # ---------------------------------------------------------------------------
 
+class TestSentryInit:
+    def test_auto_integrations_are_off_so_retried_gemini_errors_do_not_alert(self, monkeypatch):
+        """#166: the SDK's Google GenAI integration reported every 503, even
+        when the retry then succeeded and the episode was published."""
+        import importlib.util
+        monkeypatch.setenv("SENTRY_DSN", "https://fake@sentry.example/1")
+        with patch("sentry_sdk.init") as mock_init:
+            spec = importlib.util.spec_from_file_location("script_with_dsn", script.__file__)
+            spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        assert mock_init.call_args.kwargs["auto_enabling_integrations"] is False
+
+
+class FakeTTS:
+    """Stands in for edge_tts.Communicate. ``fails(voice, text, nth_call)``
+    decides whether a call fails the way edge-tts does: after it has already
+    created an empty output file."""
+
+    def __init__(self, fails):
+        self.fails = fails
+        self.calls = []
+
+    def __call__(self, text, voice):
+        fake = self
+
+        class _Communicate:
+            async def save(self, filename):
+                fake.calls.append((text, voice))
+                with open(filename, "wb") as f:
+                    if fake.fails(voice, text, len(fake.calls)):
+                        raise RuntimeError("No audio was received.")
+                    f.write(b"audio")
+
+        return _Communicate()
+
+
+class TestGenerateAudio:
+    LINES = [
+        {"speaker": "Alex", "text": "a0"},
+        {"speaker": "Taylor", "text": "b1"},
+        {"speaker": "Alex", "text": "a2"},
+    ]
+
+    def _run(self, monkeypatch, tmp_path, fails):
+        tts = FakeTTS(fails)
+        monkeypatch.setattr(script.edge_tts, "Communicate", tts)
+        monkeypatch.setattr(script, "TTS_RETRY_BASE_DELAY_SECONDS", 0)
+        files, lines = asyncio.run(script.generate_audio(self.LINES, output_dir=str(tmp_path)))
+        return tts, files, lines
+
+    def test_retries_a_transient_failure_with_the_same_voice(self, monkeypatch, tmp_path):
+        tts, files, lines = self._run(monkeypatch, tmp_path, lambda v, t, n: n == 1)
+        assert lines == self.LINES
+        assert {v for _, v in tts.calls} == {script.VOICE_A, script.VOICE_B}
+
+    def test_switches_to_the_fallback_voice_and_stays_on_it(self, monkeypatch, tmp_path):
+        tts, files, lines = self._run(monkeypatch, tmp_path, lambda v, t, n: v == script.VOICE_A)
+        assert len(files) == 3
+        a2_voices = [v for t, v in tts.calls if t == "a2"]
+        assert a2_voices == [script.FALLBACK_VOICES[script.VOICE_A]]
+
+    def test_a_lost_line_leaves_no_empty_clip_and_keeps_lines_aligned(self, monkeypatch, tmp_path):
+        """STASH-K: an empty line_000.mp3 made ffmpeg reject the whole episode."""
+        _, files, lines = self._run(monkeypatch, tmp_path, lambda v, t, n: t == "a0")
+        assert [l["text"] for l in lines] == ["b1", "a2"]
+        assert sorted(str(p) for p in tmp_path.glob("*.mp3")) == files
+
+
+class TestMainPublishing:
+    def _setup(self, monkeypatch, rendered):
+        lines = [{"speaker": "Alex", "text": f"line {i}"} for i in range(10)]
+        marked = []
+
+        async def fake_audio(s, **kw):
+            return [f"line_{i:03d}.mp3" for i in range(rendered)], lines[:rendered]
+
+        for name, value in {
+            "fetch_recent_articles": lambda **kw: [{"id": "1", "title": "T"}],
+            "fetch_podcast_preferences": lambda: script.DEFAULT_PODCAST_PREFS,
+            "generate_script": lambda *a, **kw: lines,
+            "save_script_locally": lambda *a, **kw: None,
+            "generate_episode_title": lambda *a, **kw: "Title",
+            "save_to_supabase": lambda *a, **kw: "ep-1",
+            "generate_audio": fake_audio,
+            "compute_line_durations": lambda files: [1.0] * len(files),
+            "build_description": lambda *a, **kw: "",
+            "assemble_episode": lambda *a, **kw: "episode.mp3",
+            "upload_audio_to_supabase": lambda *a: "https://example.com/e.mp3",
+            "get_audio_metadata": lambda *a: (10, 100),
+            "update_episode_audio_url": lambda *a, **kw: True,
+            "mark_articles_discussed": lambda ids, ep: marked.append((ids, ep)),
+        }.items():
+            monkeypatch.setattr(script, name, value)
+        return marked
+
+    def test_marks_articles_discussed_once_published(self, monkeypatch):
+        marked = self._setup(monkeypatch, rendered=9)
+        asyncio.run(script.main())
+        assert marked == [(["1"], "ep-1")]
+
+    def test_failed_run_keeps_articles_for_the_next_episode(self, monkeypatch):
+        marked = self._setup(monkeypatch, rendered=5)
+        with pytest.raises(SystemExit) as exc:
+            asyncio.run(script.main())
+        assert "only 5 of 10 lines" in str(exc.value.code)
+        assert marked == []
+
+
 class TestSentryReporting:
     def test_reports_fail_exit_to_sentry_when_configured(self, monkeypatch):
         """fail() raises SystemExit; run() must capture it before it propagates."""

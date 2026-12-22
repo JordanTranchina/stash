@@ -62,7 +62,7 @@ def build_ffmetadata(metadata=None, chapters=None, total_duration=None):
 
 
 def assemble_episode(audio_dir, output_file="podcast/output/episode.mp3", metadata=None,
-                     chapters=None, total_duration=None):
+                     chapters=None, total_duration=None, audio_files=None):
     """
     Assembles audio clips from a directory into a single MP3 file.
 
@@ -75,6 +75,8 @@ def assemble_episode(audio_dir, output_file="podcast/output/episode.mp3", metada
             embedded into the MP3 as ID3 chapters via an FFMETADATA file.
         total_duration (float): Optional episode length in seconds (END of the
             last chapter).
+        audio_files (list): Optional ordered clip paths to use. Defaults to
+            every .mp3 in audio_dir, which can include clips from an older run.
 
     Returns:
         str: Path to the generated file, or None if failed.
@@ -85,7 +87,7 @@ def assemble_episode(audio_dir, output_file="podcast/output/episode.mp3", metada
 
     # 1. List audio files
     # Assuming files are named line_000.mp3, line_001.mp3, etc.
-    files = sorted([f for f in input_path.glob("*.mp3")])
+    files = [Path(f) for f in audio_files] if audio_files else sorted(input_path.glob("*.mp3"))
 
     if not files:
         print(f"No audio files found in {audio_dir}")

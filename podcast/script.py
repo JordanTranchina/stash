@@ -39,7 +39,17 @@ if SUPABASE_URL and SUPABASE_KEY:
 # written in main() instead.)
 SENTRY_DSN = os.getenv("SENTRY_DSN")
 if SENTRY_DSN:
-    sentry_sdk.init(dsn=SENTRY_DSN, environment="podcast-pipeline", traces_sample_rate=0)
+    # auto_enabling_integrations is off because the SDK's Google GenAI
+    # integration reports every failed Gemini call by itself, including a 503
+    # that _call_gemini_with_retry then recovers from. That raised an alert on
+    # days the episode was published normally (#160, #166). Real failures still
+    # arrive through _report_fatal_error.
+    sentry_sdk.init(
+        dsn=SENTRY_DSN,
+        environment="podcast-pipeline",
+        traces_sample_rate=0,
+        auto_enabling_integrations=False,
+    )
 
 # Gemini model for scriptwriting. Default to 2.5 Flash-Lite: as of 2026 it's the
 # most generous free tier (15 RPM / 1,000 requests per day). gemini-2.0-flash had
@@ -336,15 +346,63 @@ VOICE_A = "en-US-AndrewNeural"  # Confident, male
 VOICE_B = "en-US-AvaNeural"     # Friendly, female
 
 
+# The TTS service sometimes refuses one voice for minutes at a time while the
+# other keeps working ("No audio was received" / "closed the connection before
+# sending any audio"). Retry each line first; if its voice stays down, use a
+# similar one instead of losing the episode.
+FALLBACK_VOICES = {
+    VOICE_A: "en-US-BrianNeural",
+    VOICE_B: "en-US-EmmaNeural",
+}
+TTS_MAX_ATTEMPTS = 3
+TTS_RETRY_BASE_DELAY_SECONDS = 5
+
+# Below this share of rendered lines the conversation no longer makes sense, so
+# the run fails instead of publishing an episode with holes in it.
+MIN_AUDIO_FRACTION = 0.8
+
+
+async def _synthesize_line(text, voice, filename):
+    """Render one line to ``filename``, retrying a failed attempt with backoff.
+
+    Returns True on success. On failure it leaves no file behind: edge-tts
+    creates the output before any audio arrives, and that empty clip used to
+    make ffmpeg reject the whole episode.
+    """
+    for attempt in range(TTS_MAX_ATTEMPTS):
+        try:
+            # A Communicate object can only be streamed once, so build a new one.
+            await edge_tts.Communicate(text, voice).save(str(filename))
+            if filename.exists() and filename.stat().st_size > 0:
+                return True
+            error = "empty audio file"
+        except Exception as e:
+            error = e
+        filename.unlink(missing_ok=True)
+        print(f"TTS attempt {attempt + 1}/{TTS_MAX_ATTEMPTS} failed for "
+              f"{filename.name} ({voice}): {error}")
+        if attempt < TTS_MAX_ATTEMPTS - 1:
+            await asyncio.sleep(TTS_RETRY_BASE_DELAY_SECONDS * (2 ** attempt))
+    return False
+
+
 async def generate_audio(script, output_dir="podcast/temp_audio", host_a_name="Alex"):
     """Generate audio files for each line of the script using edge-tts.
 
     ``host_a_name`` is the speaker mapped to VOICE_A; every other speaker gets VOICE_B.
+
+    Returns ``(audio_files, spoken_lines)``: the rendered clips and the script
+    lines they belong to, index for index. A line that could not be rendered is
+    in neither list, so chapter times stay correct when one is skipped.
     """
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
 
     audio_files = []
+    spoken_lines = []
+    # Once a voice has failed every retry, stay on its fallback for the rest of
+    # the episode so the host does not keep changing voice.
+    active_voices = {VOICE_A: VOICE_A, VOICE_B: VOICE_B}
 
     print(f"Generating audio for {len(script)} lines...")
 
@@ -353,19 +411,25 @@ async def generate_audio(script, output_dir="podcast/temp_audio", host_a_name="A
         text = line.get("text", "")
 
         # Select voice by host slot: host A -> VOICE_A, everyone else -> VOICE_B
-        voice = VOICE_A if speaker == host_a_name else VOICE_B
-        
+        slot = VOICE_A if speaker == host_a_name else VOICE_B
+
         filename = output_path / f"line_{i:03d}.mp3"
-        communicate = edge_tts.Communicate(text, voice)
-        
-        try:
-            await communicate.save(str(filename))
+        rendered = await _synthesize_line(text, active_voices[slot], filename)
+        if not rendered and active_voices[slot] == slot:
+            fallback = FALLBACK_VOICES[slot]
+            print(f"Voice {slot} is unavailable; trying {fallback}.")
+            rendered = await _synthesize_line(text, fallback, filename)
+            if rendered:
+                active_voices[slot] = fallback
+
+        if rendered:
             audio_files.append(str(filename))
-        except Exception as e:
-            print(f"Error generating audio for line {i}: {e}")
-    
+            spoken_lines.append(line)
+        else:
+            print(f"Error generating audio for line {i}: skipped.")
+
     print(f"Generated {len(audio_files)} audio clips in {output_dir}")
-    return audio_files
+    return audio_files, spoken_lines
 
 def compute_line_durations(audio_files):
     """Probe each per-line audio clip and return its duration in seconds."""
@@ -805,8 +869,6 @@ async def main():
         fail("could not save the episode record to Supabase — check "
              "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY / USER_ID.")
 
-    mark_articles_discussed([art["id"] for art in articles], episode_id)
-
     # Best-effort collage artwork from the covered articles' images. Never
     # fatal — an episode with no artwork is fine, this is enrichment only.
     artwork_url = None
@@ -825,14 +887,17 @@ async def main():
         print(f"{line['speaker']}: {line['text']}")
 
     # Generate Audio (voice mapped to the configured host A name, #13)
-    audio_files = await generate_audio(script, host_a_name=prefs["host_a_name"])
+    audio_files, spoken_lines = await generate_audio(script, host_a_name=prefs["host_a_name"])
     if not audio_files:
         fail("no audio clips were generated (edge-tts failure?).")
+    if len(audio_files) < len(script) * MIN_AUDIO_FRACTION:
+        fail(f"only {len(audio_files)} of {len(script)} lines could be rendered "
+             "to audio (edge-tts failure?).")
 
     # Build chapters (#14) from per-line durations and article tags
     line_durations = compute_line_durations(audio_files)
-    article_start_times = compute_article_start_times(script, line_durations, articles)
-    chapters = build_chapters(script, line_durations, articles)
+    article_start_times = compute_article_start_times(spoken_lines, line_durations, articles)
+    chapters = build_chapters(spoken_lines, line_durations, articles)
     total_duration = sum(line_durations)
     if chapters:
         print(f"Built {len(chapters)} chapters.")
@@ -852,7 +917,7 @@ async def main():
     }
     final_audio = assemble_episode(
         "podcast/temp_audio", "podcast/output/episode.mp3", metadata,
-        chapters=chapters, total_duration=total_duration,
+        chapters=chapters, total_duration=total_duration, audio_files=audio_files,
     )
     if not final_audio:
         fail("ffmpeg failed to assemble the episode MP3 (see error above).")
@@ -870,6 +935,10 @@ async def main():
         description=html_description, artwork_url=artwork_url,
     ):
         fail("uploaded the MP3 but failed to update the episode row with its audio URL.")
+
+    # Only now that the episode is live: marking the saves earlier meant a run
+    # that failed afterwards used them up, and they were never discussed.
+    mark_articles_discussed([art["id"] for art in articles], episode_id)
 
     print(f"✅ Episode published: {metadata['title']} "
           f"({duration_seconds}s, {len(chapters)} chapters)")
