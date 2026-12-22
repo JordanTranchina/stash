@@ -135,6 +135,7 @@ class StashApp {
 
     if (session) {
       this.user = session.user;
+      window.StashAnalytics?.identify?.(session.user.id);
       window.StashAnalytics?.capture('signed_in');
       this.showMainScreen();
       this.loadData();
@@ -145,6 +146,7 @@ class StashApp {
     } else {
       this.user = null;
       window.StashAnalytics?.capture('signed_out');
+      window.StashAnalytics?.identify?.(null);
       this.teardownRealtime();
       this.saves = [];
       this.showAuthScreen();
@@ -2398,6 +2400,11 @@ class StashApp {
   }
 
   async search(query) {
+    // No session (STASH-N): the 300ms debounce can fire before sign-in has
+    // resolved or just after a sign-out, and the query below reads
+    // this.user.id. There is no library to search in either case.
+    if (!this.user) return;
+
     if (!query.trim()) {
       this.loadSaves(); // resets searchActive back to false
       return;

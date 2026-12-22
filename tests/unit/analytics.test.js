@@ -42,7 +42,8 @@ describe('StashAnalytics.capture', () => {
 
   test('logs the breadcrumb AND posts to PostHog once configured', () => {
     const { StashAnalytics, infoCalls, fetchCalls } = loadStashAnalytics();
-    StashAnalytics.init('phc_test', 'https://us.i.posthog.com', 'user-1');
+    StashAnalytics.init('phc_test', 'https://us.i.posthog.com');
+    StashAnalytics.identify('user-1');
     StashAnalytics.capture('saves_loaded', { view: 'all', total: 42 });
 
     expect(infoCalls).toHaveLength(1);
@@ -53,5 +54,14 @@ describe('StashAnalytics.capture', () => {
     const body = JSON.parse(fetchCalls[0].opts.body);
     expect(body.event).toBe('saves_loaded');
     expect(body.distinct_id).toBe('user-1');
+  });
+
+  test('goes back to the anonymous id after sign-out', () => {
+    const { StashAnalytics, fetchCalls } = loadStashAnalytics();
+    StashAnalytics.init('phc_test');
+    StashAnalytics.identify('user-1');
+    StashAnalytics.identify(null);
+    StashAnalytics.capture('signed_out');
+    expect(JSON.parse(fetchCalls[0].opts.body).distinct_id).toBe('stash-user');
   });
 });

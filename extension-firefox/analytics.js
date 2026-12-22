@@ -12,13 +12,19 @@
 (function (global) {
   let host = null;
   let apiKey = null;
-  let distinctId = 'stash-user';
+  const ANONYMOUS_ID = 'stash-user';
+  let distinctId = ANONYMOUS_ID;
 
-  function init(key, hostUrl, userId) {
+  function init(key, hostUrl) {
     if (!key) return; // not configured — capture() stays a silent no-op
     apiKey = key;
     host = (hostUrl || 'https://us.i.posthog.com').replace(/\/+$/, '');
-    if (userId) distinctId = userId;
+  }
+
+  // Attribute later events to the signed-in user. The id comes from the
+  // session, never from config.js; null goes back to the anonymous id.
+  function identify(userId) {
+    distinctId = userId || ANONYMOUS_ID;
   }
 
   // `properties` is a plain object of event-specific context (e.g.
@@ -47,5 +53,5 @@
     }).catch(() => {});
   }
 
-  global.StashAnalytics = { init, capture };
+  global.StashAnalytics = { init, identify, capture };
 })(typeof self !== 'undefined' ? self : this);

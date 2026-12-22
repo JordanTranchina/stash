@@ -14,13 +14,19 @@
 (function (root) {
   let host = null;
   let apiKey = null;
-  let distinctId = 'stash-user';
+  const ANONYMOUS_ID = 'stash-user';
+  let distinctId = ANONYMOUS_ID;
 
-  function init(key, hostUrl, userId) {
+  function init(key, hostUrl) {
     if (!key) return; // not configured — capture() stays a silent no-op
     apiKey = key;
     host = (hostUrl || 'https://us.i.posthog.com').replace(/\/+$/, '');
-    if (userId) distinctId = userId;
+  }
+
+  // Attribute later events to the signed-in user. The id comes from the
+  // session, never from config.js; null goes back to the anonymous id.
+  function identify(userId) {
+    distinctId = userId || ANONYMOUS_ID;
   }
 
   // `properties` is a plain object of event-specific context (e.g.
@@ -51,11 +57,11 @@
     }).catch(() => {});
   }
 
-  root.StashAnalytics = { init, capture };
+  root.StashAnalytics = { init, identify, capture };
 
   // Self-init from config.js, which is always loaded first (see
   // index.html/save.html script order). No-ops if POSTHOG_API_KEY is blank.
   if (typeof CONFIG !== 'undefined' && CONFIG.POSTHOG_API_KEY) {
-    init(CONFIG.POSTHOG_API_KEY, CONFIG.POSTHOG_HOST, CONFIG.USER_ID);
+    init(CONFIG.POSTHOG_API_KEY, CONFIG.POSTHOG_HOST);
   }
 })(typeof self !== 'undefined' ? self : this);
