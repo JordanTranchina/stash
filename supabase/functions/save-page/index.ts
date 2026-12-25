@@ -202,6 +202,13 @@ function findRedirectTarget(html: string, currentUrl: string): string | null {
 // truncated with "…" that Readability otherwise swallows into the article body.
 const NOISE_RE = /(?:^|[\s_-])(related|popular|recirc|read-?more|more-?stories|newsletter|subscribe|promo|social|share-?(?:bar|button|tool)|comment|disqus|trending|recommend|outbrain|taboola|linkback|sidebar)(?:[\s_-]|$)/i;
 
+// Themes also put these words on layout wrappers: WordPress's Genesis marks
+// <body> itself "content-sidebar", and removing that left an empty article.
+// The page's own headline tells such a wrapper apart from a real sidebar.
+function wrapsArticle(el: any): boolean {
+  return /^(?:html|body)$/i.test(el.tagName) || !!el.querySelector("h1");
+}
+
 // Strip obvious non-article nodes from the DOM before Readability scores it, so
 // sidebars and "you might also like" teaser cards don't get merged into the
 // content. Conservative on purpose: only clear chrome tags and elements whose
@@ -213,7 +220,7 @@ function removeNoise(document: any) {
 
   document.querySelectorAll("[class],[id],[data-track]").forEach((el: any) => {
     const signature = `${el.getAttribute("class") || ""} ${el.getAttribute("id") || ""} ${el.getAttribute("data-track") || ""}`;
-    if (NOISE_RE.test(signature)) el.remove();
+    if (NOISE_RE.test(signature) && !wrapsArticle(el)) el.remove();
   });
 }
 
