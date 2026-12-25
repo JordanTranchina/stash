@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Copies the browser-agnostic extension files from extension/ into
-// extension-firefox/, keeping the two builds' shared logic in sync.
+// Copies shared telemetry modules from web/ into extension/, then copies the
+// browser-agnostic extension files from extension/ into extension-firefox/,
+// keeping all clients' shared logic in sync.
 //
 // extension/manifest.json (Chrome, MV3 service worker) and
 // extension-firefox/manifest.json (Firefox, MV3 event page) are
@@ -10,15 +11,18 @@
 // copying one over the other silently reverts whichever was compressed more
 // recently. The icons are identical artwork; only their byte size diverges.
 //
-// Run after changing anything under extension/ other than manifest.json:
+// Run after changing web/analytics.js, web/logbuffer.js, or anything under
+// extension/ other than manifest.json:
 //   node scripts/sync-firefox-extension.js
 
 const fs = require('fs');
 const path = require('path');
 
+const WEB_DIR = path.join(__dirname, '..', 'web');
 const SRC = path.join(__dirname, '..', 'extension');
 const DEST = path.join(__dirname, '..', 'extension-firefox');
 
+const WEB_SHARED_FILES = ['analytics.js', 'logbuffer.js'];
 const SKIP = new Set(['manifest.json', 'icons']);
 
 function copyDir(src, dest) {
@@ -37,5 +41,9 @@ function copyDir(src, dest) {
   }
 }
 
+for (const file of WEB_SHARED_FILES) {
+  fs.copyFileSync(path.join(WEB_DIR, file), path.join(SRC, file));
+}
+
 copyDir(SRC, DEST);
-console.log(`Synced shared extension files from ${SRC} to ${DEST}`);
+console.log(`Synced shared web modules (${WEB_SHARED_FILES.join(', ')}) and extension files from ${SRC} to ${DEST}`);

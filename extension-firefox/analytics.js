@@ -1,15 +1,18 @@
-// Minimal usage-analytics client, shared by the background script, popup and
-// content script.
+// Canonical usage-analytics client for the web app, save.html (mobile Quick
+// Save / PWA share target), sw.js (Background Sync drain of queued offline
+// saves), and both browser extensions (synced into extension/analytics.js and
+// extension-firefox/analytics.js via `npm run sync:firefox-extension`).
 //
-// MV3 forbids remotely-hosted code, so a vendored analytics SDK isn't an
-// option here — this posts directly to PostHog's HTTP capture API instead,
-// the same way sentry-lite.js hand-rolls a REST client rather than pulling in
-// an official SDK (see that file for the fuller rationale).
+// Posts directly to PostHog's HTTP capture API via fetch rather than loading
+// the official posthog-js SDK (which MV3 extensions can't load remotely) so
+// save/read/sort events are tracked identically from every client. See
+// extension/sentry-lite.js for the fuller rationale behind hand-rolling a
+// REST client instead.
 //
-// Loaded via importScripts (Chrome service worker) or a <script> tag
-// (Firefox event page, popup.html), so it attaches to `self` rather than
-// using CommonJS/ESM exports — same pattern as web/db.js.
-(function (global) {
+// Exposed on `self` so it works in a page (self === window), a Service Worker
+// (imported via importScripts), and a Firefox MV3 event page — same pattern
+// as db.js and save-lib.js.
+(function (root) {
   let host = null;
   let apiKey = null;
   const ANONYMOUS_ID = 'stash-user';
@@ -28,13 +31,15 @@
   }
 
   // `properties` is a plain object of event-specific context (e.g.
-  // { source: 'extension', duplicate: false }). Never let analytics itself
-  // throw or block the caller — same "fire and forget" contract as
-  // SentryLite.captureException.
+  // { source: 'manual', duplicate: false }). Never let analytics itself
+  // throw or block the caller.
   function capture(event, properties) {
-    // Every tracked event doubles as a logbuffer.js breadcrumb (the "Recent
-    // logs" a bug report ships), independent of whether PostHog is actually
-    // configured — see web/analytics.js for the same fix and issue #107.
+    // Every tracked event doubles as a StashLog breadcrumb (the "Recent
+    // logs" a bug report ships — see web/logbuffer.js), independent of
+    // whether PostHog is actually configured. Without this, a bug report
+    // filed right after signing in / opening an article / archiving
+    // something had no record of any of it — console.error was the only
+    // thing logbuffer.js ever saw (issue #107).
     if (typeof console !== 'undefined' && console.info) {
       try { console.info('[event] ' + event, properties || {}); } catch (e) {}
     }
@@ -53,5 +58,11 @@
     }).catch(() => {});
   }
 
-  global.StashAnalytics = { init, identify, capture };
+  root.StashAnalytics = { init, identify, capture };
+
+  // Self-init from config.js, which is always loaded first (see
+  // index.html/save.html script order). No-ops if POSTHOG_API_KEY is blank.
+  if (typeof CONFIG !== 'undefined' && CONFIG.POSTHOG_API_KEY) {
+    init(CONFIG.POSTHOG_API_KEY, CONFIG.POSTHOG_HOST);
+  }
 })(typeof self !== 'undefined' ? self : this);
