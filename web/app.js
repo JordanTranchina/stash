@@ -38,7 +38,17 @@ class StashApp {
 
     // Audio player state
     this.audio = null;
+    this.audioMode = null; // 'audio' | 'tts' | null
+    this.audioSave = null;
+    this.tts = null;
     this.isPlaying = false;
+    this.audioSleepTimer = null;
+    this.audioSleepMode = 'off';
+    this.AUDIO_SPEED_KEY = 'stash-audio-speed';
+    this.AUDIO_POS_PREFIX = 'stash-audio-pos:';
+    this.AUDIO_POS_INDEX_KEY = 'stash-audio-pos-index';
+    this.AUDIO_POS_MAX_ENTRIES = 50;
+    this._lastAudioPosSaveAt = 0;
 
     // Reading pane scroll-chrome state
     this.lastReadingScrollTop = 0;
@@ -560,19 +570,68 @@ class StashApp {
       this.toggleAudioPlayback();
     });
 
+    document.getElementById('audio-rewind-btn')?.addEventListener('click', () => {
+      this.skipAudio(-15);
+    });
+
+    document.getElementById('audio-forward-btn')?.addEventListener('click', () => {
+      this.skipAudio(15);
+    });
+
     document.getElementById('audio-speed')?.addEventListener('change', (e) => {
-      if (this.audio) {
-        this.audio.playbackRate = parseFloat(e.target.value);
-      }
+      this.setAudioSpeed(parseFloat(e.target.value));
+    });
+
+    document.getElementById('audio-sleep')?.addEventListener('change', (e) => {
+      this.setAudioSleepTimer(e.target.value);
     });
 
     document.getElementById('audio-progress-bar')?.addEventListener('click', (e) => {
-      if (this.audio && this.audio.duration) {
-        const rect = e.target.getBoundingClientRect();
-        const percent = (e.clientX - rect.left) / rect.width;
-        this.audio.currentTime = percent * this.audio.duration;
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (!rect.width) return;
+      const percent = Math.min(Math.max((e.clientX - rect.left) / rect.width, 0), 1);
+      this.seekAudioToPercent(percent);
+    });
+
+    // Persistent audio mini-player controls
+    document.getElementById('audio-mini-play-btn')?.addEventListener('click', () => {
+      this.toggleAudioPlayback();
+    });
+
+    document.getElementById('audio-mini-rewind-btn')?.addEventListener('click', () => {
+      this.skipAudio(-15);
+    });
+
+    document.getElementById('audio-mini-forward-btn')?.addEventListener('click', () => {
+      this.skipAudio(15);
+    });
+
+    document.getElementById('audio-mini-close-btn')?.addEventListener('click', () => {
+      this.stopAudio();
+    });
+
+    document.getElementById('audio-mini-title')?.addEventListener('click', () => {
+      if (this.audioSave) {
+        this.openReadingPane(this.audioSave);
       }
     });
+
+    // Cancel pending speechSynthesis utterances and persist position on unload
+    window.addEventListener('beforeunload', () => {
+      this.persistCurrentAudioPosition();
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+      }
+    });
+
+    // Re-evaluate browser TTS once voices load asynchronously in Chromium/Safari
+    if (typeof window !== 'undefined' && window.speechSynthesis?.addEventListener) {
+      window.speechSynthesis.addEventListener('voiceschanged', () => {
+        if (this.currentSave && !this.currentSave.audio_url && !this.audioMode) {
+          this.updateAudioIndicator(this.currentSave);
+        }
+      });
+    }
 
     // Podcast Settings Modal (host personalities)
     const podcastModal = document.getElementById('podcast-modal');
@@ -1011,9 +1070,12 @@ class StashApp {
     const root = document.documentElement.style;
     const nav = document.querySelector('.bottom-nav');
     const banner = document.getElementById('install-toast');
+    const miniPlayer = document.getElementById('audio-mini-player');
     root.setProperty('--bottom-nav-height', `${nav?.offsetHeight || 0}px`);
     const bannerShown = banner && !banner.classList.contains('hidden');
     root.setProperty('--install-banner-height', `${bannerShown ? banner.offsetHeight : 0}px`);
+    const miniShown = miniPlayer && !miniPlayer.classList.contains('hidden');
+    root.setProperty('--mini-player-height', `${miniShown ? miniPlayer.offsetHeight : 0}px`);
   }
 
   watchBottomBars() {
@@ -1022,8 +1084,10 @@ class StashApp {
     const observer = new ResizeObserver(() => this.syncBottomBarHeights());
     const nav = document.querySelector('.bottom-nav');
     const banner = document.getElementById('install-toast');
+    const miniPlayer = document.getElementById('audio-mini-player');
     if (nav) observer.observe(nav);
     if (banner) observer.observe(banner);
+    if (miniPlayer) observer.observe(miniPlayer);
   }
 
   setupRealtime() {
@@ -1064,6 +1128,7 @@ class StashApp {
   }
 
   showAuthScreen() {
+    this.stopAudio();
     document.getElementById('auth-screen').classList.remove('hidden');
     document.getElementById('main-screen').classList.add('hidden');
   }
@@ -2437,8 +2502,14 @@ class StashApp {
     this.currentSave = save;
     const pane = document.getElementById('reading-pane');
 
-    // Stop any existing audio
-    this.stopAudio();
+    // Keep playback alive when reopening the currently playing article from the
+    // mini-player; stop and reset when switching to a different article.
+    const isSameAudioSave = this.audioSave && this.audioSave.id === save.id;
+    if (!isSameAudioSave) {
+      this.stopAudio();
+    } else {
+      this.hideMiniPlayer();
+    }
 
     document.getElementById('reading-title').textContent = save.title || 'Untitled';
     document.getElementById('reading-meta').innerHTML = `
@@ -2515,26 +2586,43 @@ class StashApp {
     }
   }
 
-  // Shows the audio player if TTS audio is ready, the "generating" indicator
-  // if there's enough content for one to eventually exist, or neither.
+  // Shows the audio player using pre-generated audio when save.audio_url is
+  // available, or falls back to browser speechSynthesis for articles over 100
+  // characters when voices are available. Never shows #audio-generating when
+  // save.audio_url is absent.
   updateAudioIndicator(save) {
     const audioPlayer = document.getElementById('audio-player');
     const audioGenerating = document.getElementById('audio-generating');
+    if (!audioPlayer || !audioGenerating) return;
+
+    audioGenerating.classList.add('hidden');
+
+    if (this.audioSave && this.audioSave.id === save.id) {
+      if (save.audio_url && this.audioMode !== 'audio') {
+        // Realtime audio_url arrived while playing browser TTS — upgrade smoothly
+        audioPlayer.classList.remove('hidden');
+        this.hideMiniPlayer();
+        this.initAudio(save.audio_url, save);
+        return;
+      }
+      if ((this.audioMode === 'audio' && this.audio) || (this.audioMode === 'tts' && this.tts)) {
+        // Reopening the same article or full content loaded while already active
+        this.audioSave = save;
+        audioPlayer.classList.remove('hidden');
+        this.hideMiniPlayer();
+        this.syncAudioUI();
+        return;
+      }
+    }
 
     if (save.audio_url) {
-      // Audio is ready - show player
       audioPlayer.classList.remove('hidden');
-      audioGenerating.classList.add('hidden');
-      this.initAudio(save.audio_url);
-    } else if (save.content && save.content.length > 100 && !save.highlight) {
-      // Content exists but no audio yet - show generating indicator
-      audioPlayer.classList.add('hidden');
-      audioGenerating.classList.remove('hidden');
+      this.initAudio(save.audio_url, save);
+    } else if (save.content && save.content.length > 100 && !save.highlight && this.canUseBrowserTTS()) {
+      audioPlayer.classList.remove('hidden');
+      this.initBrowserTTS(save);
     } else {
-      // No audio applicable (highlights, short content, or content not
-      // loaded yet — re-checked once loadFullSaveContent() resolves)
       audioPlayer.classList.add('hidden');
-      audioGenerating.classList.add('hidden');
     }
   }
 
@@ -2620,8 +2708,13 @@ class StashApp {
     pane.classList.remove('chrome-hidden');
     this.toggleReadingStylePopover(false);
     this.lastReadingScrollTop = 0;
-    // Stop audio when closing
-    this.stopAudio();
+    // Transfer active playback to the docked mini-player instead of stopping it;
+    // clean up idle audio state when nothing is playing.
+    if (this.hasActiveAudio() && this.isPlaying) {
+      this.showMiniPlayer();
+    } else {
+      this.stopAudio();
+    }
     // Persist any progress made since the last debounced save before we
     // lose the reference to currentSave.
     this.flushReadingProgress();
@@ -2771,8 +2864,137 @@ class StashApp {
     this.lastReadingScrollTop = scrollTop;
   }
 
-  // Audio player methods
-  async initAudio(url) {
+  // Audio player & browser TTS methods
+  hasActiveAudio() {
+    return (this.audioMode === 'audio' && !!this.audio) || (this.audioMode === 'tts' && !!this.tts);
+  }
+
+  canUseBrowserTTS() {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return false;
+    const Utterance = window.SpeechSynthesisUtterance || (typeof SpeechSynthesisUtterance !== 'undefined' ? SpeechSynthesisUtterance : null);
+    if (!Utterance) return false;
+    if (typeof window.speechSynthesis.getVoices !== 'function') return false;
+    try {
+      const voices = window.speechSynthesis.getVoices();
+      return Array.isArray(voices) && voices.length > 0;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  stripMarkdownForTTS(text) {
+    if (!text) return '';
+    return String(text)
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/^#{1,6}\s+/gm, '')
+      .replace(/^>\s?/gm, '')
+      .replace(/[*_~`]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  splitIntoTTSChunks(text) {
+    const cleaned = this.stripMarkdownForTTS(text);
+    if (!cleaned) return [];
+    const MAX_CHUNK_LEN = 240;
+    const rawSentences = cleaned.split(/(?<=[.!?])\s+|\n+/).map(s => s.trim()).filter(Boolean);
+    const chunks = [];
+
+    for (const sentence of rawSentences) {
+      if (sentence.length <= MAX_CHUNK_LEN) {
+        chunks.push(sentence);
+        continue;
+      }
+      // Split overly long sentences on clause boundaries/spaces so speechSynthesis stays responsive
+      let remaining = sentence;
+      while (remaining.length > MAX_CHUNK_LEN) {
+        let cut = remaining.lastIndexOf(', ', MAX_CHUNK_LEN);
+        if (cut < MAX_CHUNK_LEN * 0.4) cut = remaining.lastIndexOf(' ', MAX_CHUNK_LEN);
+        if (cut <= 0) cut = MAX_CHUNK_LEN;
+        chunks.push(remaining.slice(0, cut + 1).trim());
+        remaining = remaining.slice(cut + 1).trim();
+      }
+      if (remaining) chunks.push(remaining);
+    }
+    return chunks.filter(Boolean);
+  }
+
+  getSavedAudioSpeed() {
+    const allowed = [0.75, 1, 1.1, 1.25, 1.5, 2];
+    try {
+      const raw = parseFloat(localStorage.getItem(this.AUDIO_SPEED_KEY));
+      if (allowed.includes(raw)) return raw;
+    } catch (e) { /* ignore */ }
+    return 1;
+  }
+
+  saveAudioSpeed(speed) {
+    try {
+      localStorage.setItem(this.AUDIO_SPEED_KEY, String(speed));
+    } catch (e) { /* ignore */ }
+  }
+
+  getSavedAudioPosition(saveId) {
+    if (!saveId) return 0;
+    try {
+      const raw = parseFloat(localStorage.getItem(`${this.AUDIO_POS_PREFIX}${saveId}`));
+      return Number.isFinite(raw) && raw > 0 ? raw : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  saveAudioPosition(saveId, position) {
+    if (!saveId || !Number.isFinite(position)) return;
+    try {
+      const key = `${this.AUDIO_POS_PREFIX}${saveId}`;
+      localStorage.setItem(key, String(position));
+
+      let index = [];
+      try {
+        const parsed = JSON.parse(localStorage.getItem(this.AUDIO_POS_INDEX_KEY) || '[]');
+        if (Array.isArray(parsed)) index = parsed;
+      } catch (e) {
+        index = [];
+      }
+      const existingIdx = index.indexOf(saveId);
+      if (existingIdx !== -1) index.splice(existingIdx, 1);
+      index.push(saveId);
+
+      const maxEntries = this.AUDIO_POS_MAX_ENTRIES || 50;
+      while (index.length > maxEntries) {
+        const oldestId = index.shift();
+        localStorage.removeItem(`${this.AUDIO_POS_PREFIX}${oldestId}`);
+      }
+      localStorage.setItem(this.AUDIO_POS_INDEX_KEY, JSON.stringify(index));
+    } catch (e) { /* ignore quota or private-mode errors */ }
+  }
+
+  clearSavedAudioPosition(saveId) {
+    if (!saveId) return;
+    try {
+      localStorage.removeItem(`${this.AUDIO_POS_PREFIX}${saveId}`);
+      const parsed = JSON.parse(localStorage.getItem(this.AUDIO_POS_INDEX_KEY) || '[]');
+      if (Array.isArray(parsed)) {
+        const filtered = parsed.filter(id => id !== saveId);
+        localStorage.setItem(this.AUDIO_POS_INDEX_KEY, JSON.stringify(filtered));
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  persistCurrentAudioPosition() {
+    if (!this.audioSave?.id) return;
+    if (this.audioMode === 'audio' && this.audio && Number.isFinite(this.audio.currentTime)) {
+      this.saveAudioPosition(this.audioSave.id, Math.floor(this.audio.currentTime));
+    } else if (this.audioMode === 'tts' && this.tts) {
+      this.saveAudioPosition(this.audioSave.id, this.tts.index);
+    }
+  }
+
+  async initAudio(url, save = this.currentSave) {
     this.stopAudio();
 
     // Extract filename from URL and get a signed URL
@@ -2784,38 +3006,66 @@ class StashApp {
       return;
     }
 
+    // Bail if the user switched to a different article while signing was in flight
+    if (save && this.currentSave && this.currentSave.id !== save.id) {
+      return;
+    }
+
+    const savedSpeed = this.getSavedAudioSpeed();
+    const savedPos = save?.id ? this.getSavedAudioPosition(save.id) : 0;
+
     this.audio = new Audio(signedUrl);
+    this.audio.playbackRate = savedSpeed;
+    this.audioMode = 'audio';
+    this.audioSave = save || this.currentSave;
     this.isPlaying = false;
 
-    // Reset UI
-    document.getElementById('audio-progress').style.width = '0%';
-    document.getElementById('audio-current').textContent = '0:00';
-    document.getElementById('audio-duration').textContent = '0:00';
-    document.getElementById('audio-speed').value = '1';
-    this.updatePlayButton();
+    const speedSelect = document.getElementById('audio-speed');
+    if (speedSelect) speedSelect.value = String(savedSpeed);
+    const sleepSelect = document.getElementById('audio-sleep');
+    if (sleepSelect) sleepSelect.value = this.audioSleepMode;
+
+    this.syncAudioUI();
 
     // Set up event listeners. Bind them to this element via a local, not
-    // this.audio: stopAudio() nulls this.audio (and playAudio() replaces it),
-    // but the old element can still fire a trailing timeupdate/loadedmetadata
-    // afterwards, which used to throw "Cannot read properties of null".
+    // this.audio: stopAudio() nulls this.audio, and the old element can still
+    // fire a trailing timeupdate/loadedmetadata afterwards.
     const audio = this.audio;
+    const activeSaveId = this.audioSave?.id;
+
+    const applySavedPosition = () => {
+      if (this.audio !== audio || !audio.duration) return;
+      if (savedPos > 0 && savedPos < audio.duration - 1) {
+        audio.currentTime = savedPos;
+      }
+      this.syncAudioUI();
+    };
 
     audio.addEventListener('loadedmetadata', () => {
       if (this.audio !== audio) return;
-      document.getElementById('audio-duration').textContent = this.formatTime(audio.duration);
+      applySavedPosition();
     });
+
+    if (audio.duration) {
+      applySavedPosition();
+    }
 
     audio.addEventListener('timeupdate', () => {
       if (this.audio !== audio || !audio.duration) return;
-      const progress = (audio.currentTime / audio.duration) * 100;
-      document.getElementById('audio-progress').style.width = `${progress}%`;
-      document.getElementById('audio-current').textContent = this.formatTime(audio.currentTime);
+      this.syncAudioUI();
+      const now = Date.now();
+      if (activeSaveId && now - this._lastAudioPosSaveAt >= 2000) {
+        this._lastAudioPosSaveAt = now;
+        this.saveAudioPosition(activeSaveId, Math.floor(audio.currentTime));
+      }
     });
 
     audio.addEventListener('ended', () => {
       if (this.audio !== audio) return;
       this.isPlaying = false;
-      this.updatePlayButton();
+      this.clearAudioSleepTimer();
+      if (activeSaveId) this.clearSavedAudioPosition(activeSaveId);
+      this.syncAudioUI();
     });
 
     audio.addEventListener('error', (e) => {
@@ -2823,40 +3073,346 @@ class StashApp {
     });
   }
 
-  toggleAudioPlayback() {
-    if (!this.audio) return;
+  initBrowserTTS(save) {
+    this.stopAudio();
 
-    if (this.isPlaying) {
-      this.audio.pause();
-      this.isPlaying = false;
-    } else {
-      this.audio.play();
-      this.isPlaying = true;
-      window.StashAnalytics?.capture('audio_played', { save_id: this.currentSave?.id });
+    const chunks = this.splitIntoTTSChunks(save?.content || '');
+    if (chunks.length === 0) {
+      document.getElementById('audio-player')?.classList.add('hidden');
+      return;
     }
-    this.updatePlayButton();
+
+    // Estimate speaking duration per chunk (~160 wpm = ~2.67 words/sec)
+    const WORDS_PER_SEC = 160 / 60;
+    const chunkDurations = chunks.map((chunk) => {
+      const words = chunk.split(/\s+/).filter(Boolean).length;
+      return Math.max(1.5, words / WORDS_PER_SEC);
+    });
+    const chunkOffsets = [];
+    let totalDuration = 0;
+    for (const dur of chunkDurations) {
+      chunkOffsets.push(totalDuration);
+      totalDuration += dur;
+    }
+
+    const savedSpeed = this.getSavedAudioSpeed();
+    const savedIndex = Math.min(
+      Math.max(Math.floor(this.getSavedAudioPosition(save.id)), 0),
+      chunks.length - 1
+    );
+
+    this.tts = {
+      saveId: save.id,
+      chunks,
+      chunkDurations,
+      chunkOffsets,
+      totalDuration,
+      index: savedIndex,
+      rate: savedSpeed,
+      utterance: null,
+      generation: 0,
+    };
+    this.audioMode = 'tts';
+    this.audioSave = save;
+    this.isPlaying = false;
+
+    const speedSelect = document.getElementById('audio-speed');
+    if (speedSelect) speedSelect.value = String(savedSpeed);
+    const sleepSelect = document.getElementById('audio-sleep');
+    if (sleepSelect) sleepSelect.value = this.audioSleepMode;
+
+    this.syncAudioUI();
+  }
+
+  speakTTSChunk(index) {
+    if (this.audioMode !== 'tts' || !this.tts || !window.speechSynthesis) return;
+    const tts = this.tts;
+    tts.generation += 1;
+    const gen = tts.generation;
+
+    try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+
+    if (index >= tts.chunks.length) {
+      tts.index = 0;
+      tts.utterance = null;
+      this.isPlaying = false;
+      this.clearAudioSleepTimer();
+      this.clearSavedAudioPosition(tts.saveId);
+      this.syncAudioUI();
+      return;
+    }
+
+    tts.index = Math.max(0, index);
+    this.saveAudioPosition(tts.saveId, tts.index);
+    this.syncAudioUI();
+
+    const Utterance = window.SpeechSynthesisUtterance || SpeechSynthesisUtterance;
+    const utterance = new Utterance(tts.chunks[tts.index]);
+    utterance.rate = tts.rate || 1;
+    tts.utterance = utterance;
+
+    utterance.onend = () => {
+      if (this.tts !== tts || tts.generation !== gen) return;
+      if (!this.isPlaying) return;
+      if (tts.index + 1 >= tts.chunks.length) {
+        tts.index = 0;
+        tts.utterance = null;
+        this.isPlaying = false;
+        this.clearAudioSleepTimer();
+        this.clearSavedAudioPosition(tts.saveId);
+        this.syncAudioUI();
+      } else {
+        this.speakTTSChunk(tts.index + 1);
+      }
+    };
+
+    utterance.onerror = (e) => {
+      if (this.tts !== tts || tts.generation !== gen) return;
+      if (e && (e.error === 'canceled' || e.error === 'interrupted')) return;
+      this.isPlaying = false;
+      this.syncAudioUI();
+    };
+
+    window.speechSynthesis.speak(utterance);
+  }
+
+  toggleAudioPlayback() {
+    if (!this.hasActiveAudio()) return;
+
+    if (this.audioMode === 'audio' && this.audio) {
+      if (this.isPlaying) {
+        this.audio.pause();
+        this.isPlaying = false;
+        this.persistCurrentAudioPosition();
+      } else {
+        this.audio.play();
+        this.isPlaying = true;
+        window.StashAnalytics?.capture('audio_played', { save_id: this.audioSave?.id });
+      }
+    } else if (this.audioMode === 'tts' && this.tts) {
+      if (this.isPlaying) {
+        this.tts.generation += 1;
+        try { window.speechSynthesis?.cancel(); } catch (e) { /* ignore */ }
+        this.tts.utterance = null;
+        this.isPlaying = false;
+        this.persistCurrentAudioPosition();
+      } else {
+        this.isPlaying = true;
+        this.speakTTSChunk(this.tts.index);
+        window.StashAnalytics?.capture('audio_played', { save_id: this.audioSave?.id, mode: 'tts' });
+      }
+    }
+    this.syncAudioUI();
+  }
+
+  skipAudio(deltaSeconds) {
+    if (!this.hasActiveAudio()) return;
+
+    if (this.audioMode === 'audio' && this.audio) {
+      const duration = this.audio.duration || 0;
+      const nextTime = Math.min(Math.max((this.audio.currentTime || 0) + deltaSeconds, 0), duration || Infinity);
+      this.audio.currentTime = nextTime;
+      this.persistCurrentAudioPosition();
+      this.syncAudioUI();
+    } else if (this.audioMode === 'tts' && this.tts) {
+      const tts = this.tts;
+      const currentOffset = tts.chunkOffsets[tts.index] || 0;
+      const targetTime = Math.min(Math.max(currentOffset + deltaSeconds, 0), tts.totalDuration);
+      let nextIdx = this.findTTSChunkForTime(tts, targetTime);
+      // Guarantee at least a 1-chunk step when a single chunk is longer than 15s
+      if (nextIdx === tts.index && deltaSeconds !== 0) {
+        nextIdx = Math.min(Math.max(tts.index + (deltaSeconds > 0 ? 1 : -1), 0), tts.chunks.length - 1);
+      }
+      tts.index = nextIdx;
+      this.persistCurrentAudioPosition();
+      if (this.isPlaying) {
+        this.speakTTSChunk(tts.index);
+      } else {
+        this.syncAudioUI();
+      }
+    }
+  }
+
+  seekAudioToPercent(percent) {
+    if (!this.hasActiveAudio()) return;
+    const clamped = Math.min(Math.max(percent, 0), 1);
+
+    if (this.audioMode === 'audio' && this.audio && this.audio.duration) {
+      this.audio.currentTime = clamped * this.audio.duration;
+      this.persistCurrentAudioPosition();
+      this.syncAudioUI();
+    } else if (this.audioMode === 'tts' && this.tts) {
+      const targetTime = clamped * this.tts.totalDuration;
+      this.tts.index = this.findTTSChunkForTime(this.tts, targetTime);
+      this.persistCurrentAudioPosition();
+      if (this.isPlaying) {
+        this.speakTTSChunk(this.tts.index);
+      } else {
+        this.syncAudioUI();
+      }
+    }
+  }
+
+  findTTSChunkForTime(tts, targetTime) {
+    if (!tts || !tts.chunkOffsets.length) return 0;
+    let bestIdx = 0;
+    for (let i = 0; i < tts.chunkOffsets.length; i++) {
+      if (tts.chunkOffsets[i] <= targetTime) {
+        bestIdx = i;
+      } else {
+        break;
+      }
+    }
+    return bestIdx;
+  }
+
+  setAudioSpeed(speed) {
+    if (!Number.isFinite(speed) || speed <= 0) return;
+    this.saveAudioSpeed(speed);
+
+    const speedSelect = document.getElementById('audio-speed');
+    if (speedSelect) speedSelect.value = String(speed);
+
+    if (this.audioMode === 'audio' && this.audio) {
+      this.audio.playbackRate = speed;
+    } else if (this.audioMode === 'tts' && this.tts) {
+      this.tts.rate = speed;
+      if (this.isPlaying) {
+        this.speakTTSChunk(this.tts.index);
+      }
+    }
+  }
+
+  setAudioSleepTimer(mode) {
+    this.clearAudioSleepTimer();
+    this.audioSleepMode = mode || 'off';
+    const sleepSelect = document.getElementById('audio-sleep');
+    if (sleepSelect) sleepSelect.value = this.audioSleepMode;
+
+    if (this.audioSleepMode === '15' || this.audioSleepMode === '30') {
+      const ms = parseInt(this.audioSleepMode, 10) * 60 * 1000;
+      this.audioSleepTimer = setTimeout(() => {
+        this.pauseAudioForSleepTimer();
+      }, ms);
+    }
+  }
+
+  clearAudioSleepTimer() {
+    if (this.audioSleepTimer) {
+      clearTimeout(this.audioSleepTimer);
+      this.audioSleepTimer = null;
+    }
+    this.audioSleepMode = 'off';
+    const sleepSelect = document.getElementById('audio-sleep');
+    if (sleepSelect) sleepSelect.value = 'off';
+  }
+
+  pauseAudioForSleepTimer() {
+    this.audioSleepTimer = null;
+    this.audioSleepMode = 'off';
+    const sleepSelect = document.getElementById('audio-sleep');
+    if (sleepSelect) sleepSelect.value = 'off';
+    if (this.isPlaying) {
+      this.toggleAudioPlayback();
+    }
+  }
+
+  showMiniPlayer() {
+    const mini = document.getElementById('audio-mini-player');
+    const titleEl = document.getElementById('audio-mini-title');
+    if (!mini) return;
+    if (titleEl && this.audioSave) {
+      titleEl.textContent = this.audioSave.title || 'Untitled';
+    }
+    mini.classList.remove('hidden');
+    this.syncAudioUI();
+    this.syncBottomBarHeights?.();
+  }
+
+  hideMiniPlayer() {
+    const mini = document.getElementById('audio-mini-player');
+    if (!mini) return;
+    mini.classList.add('hidden');
+    this.syncBottomBarHeights?.();
   }
 
   stopAudio() {
+    this.persistCurrentAudioPosition();
+    this.clearAudioSleepTimer();
+
     if (this.audio) {
       this.audio.pause();
       this.audio.src = '';
       this.audio = null;
-      this.isPlaying = false;
-      this.updatePlayButton();
     }
+    if (this.tts) {
+      this.tts.generation += 1;
+      this.tts.utterance = null;
+      this.tts = null;
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+      }
+    }
+    this.audioMode = null;
+    this.audioSave = null;
+    this.isPlaying = false;
+    this.hideMiniPlayer();
+    this.updatePlayButton();
+  }
+
+  syncAudioUI() {
+    let currentTime = 0;
+    let duration = 0;
+
+    if (this.audioMode === 'audio' && this.audio) {
+      currentTime = this.audio.currentTime || 0;
+      duration = Number.isFinite(this.audio.duration) ? this.audio.duration : 0;
+    } else if (this.audioMode === 'tts' && this.tts) {
+      currentTime = this.tts.chunkOffsets[this.tts.index] || 0;
+      duration = this.tts.totalDuration || 0;
+    }
+
+    const progress = duration > 0 ? Math.min(Math.max((currentTime / duration) * 100, 0), 100) : 0;
+
+    const progressEl = document.getElementById('audio-progress');
+    if (progressEl) progressEl.style.width = `${progress}%`;
+    const progressBar = document.getElementById('audio-progress-bar');
+    if (progressBar) progressBar.setAttribute('aria-valuenow', String(Math.round(progress)));
+    const currentEl = document.getElementById('audio-current');
+    if (currentEl) currentEl.textContent = this.formatTime(currentTime);
+    const durationEl = document.getElementById('audio-duration');
+    if (durationEl) durationEl.textContent = this.formatTime(duration);
+
+    const miniProgressEl = document.getElementById('audio-mini-progress');
+    if (miniProgressEl) miniProgressEl.style.width = `${progress}%`;
+    const miniTitleEl = document.getElementById('audio-mini-title');
+    if (miniTitleEl && this.audioSave) {
+      miniTitleEl.textContent = this.audioSave.title || 'Untitled';
+    }
+
+    this.updatePlayButton();
   }
 
   updatePlayButton() {
-    const playIcon = document.querySelector('#audio-play-btn .play-icon');
-    const pauseIcon = document.querySelector('#audio-play-btn .pause-icon');
-
-    if (this.isPlaying) {
-      playIcon.classList.add('hidden');
-      pauseIcon.classList.remove('hidden');
-    } else {
-      playIcon.classList.remove('hidden');
-      pauseIcon.classList.add('hidden');
+    const buttons = [
+      document.getElementById('audio-play-btn'),
+      document.getElementById('audio-mini-play-btn'),
+    ];
+    for (const btn of buttons) {
+      if (!btn) continue;
+      const playIcon = btn.querySelector('.play-icon');
+      const pauseIcon = btn.querySelector('.pause-icon');
+      if (this.isPlaying) {
+        playIcon?.classList.add('hidden');
+        pauseIcon?.classList.remove('hidden');
+        btn.setAttribute('aria-label', 'Pause audio');
+        btn.title = 'Pause audio';
+      } else {
+        playIcon?.classList.remove('hidden');
+        pauseIcon?.classList.add('hidden');
+        btn.setAttribute('aria-label', 'Play audio');
+        btn.title = 'Play audio';
+      }
     }
   }
 

@@ -1125,20 +1125,24 @@ select {
 .audio-player {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%);
+  gap: 10px;
+  padding: 10px 14px;
+  background: linear-gradient(135deg, #e7f4ee 0%, #d5e6df 100%);
   border-radius: var(--radius-lg);
   margin-bottom: 20px;
 }
 
 [data-theme="dark"] .audio-player {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.15) 0%, rgba(34, 197, 94, 0.1) 100%);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16) 0%, rgba(34, 197, 94, 0.1) 100%);
+}
+
+[data-theme="sepia"] .audio-player {
+  background: linear-gradient(135deg, #e5e8d8 0%, #d9e0cd 100%);
 }
 
 .audio-play-btn {
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   background: var(--primary);
   color: white;
@@ -1153,27 +1157,62 @@ select {
 
 .audio-play-btn:hover {
   background: var(--primary-dark);
-  transform: scale(1.05);
+  transform: scale(1.04);
 }
 
 .audio-play-btn svg.hidden {
   display: none;
 }
 
-.audio-progress-container {
-  flex: 1;
+.audio-skip-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.audio-skip-btn {
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.audio-skip-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--text);
+}
+
+[data-theme="dark"] .audio-skip-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.audio-progress-container {
+  flex: 1;
+  min-width: 110px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .audio-progress-bar {
   flex: 1;
   height: 6px;
-  background: rgba(0, 0, 0, 0.1);
+  background: rgba(0, 0, 0, 0.12);
   border-radius: 3px;
   cursor: pointer;
   position: relative;
+}
+
+[data-theme="dark"] .audio-progress-bar {
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .audio-progress {
@@ -1182,23 +1221,83 @@ select {
   border-radius: 3px;
   width: 0%;
   transition: width 0.1s linear;
+  pointer-events: none;
 }
 
 .audio-time {
   font-size: var(--text-xs);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
-  min-width: 36px;
+  min-width: 32px;
+  flex-shrink: 0;
 }
 
-.audio-speed {
-  padding: 4px 8px;
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  border-radius: var(--radius);
-  background: white;
+.audio-controls-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.audio-speed,
+.audio-sleep {
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   font-size: var(--text-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.audio-speed:hover,
+.audio-sleep:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+[data-theme="dark"] .audio-speed:hover,
+[data-theme="dark"] .audio-sleep:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .audio-speed option,
+[data-theme="dark"] .audio-sleep option {
+  background: var(--bg-secondary);
+  color: var(--text);
+}
+
+.audio-sleep-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 4px;
+  border-radius: 6px;
   color: var(--text-secondary);
   cursor: pointer;
+}
+
+.audio-sleep-wrap:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--text);
+}
+
+[data-theme="dark"] .audio-sleep-wrap:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.audio-sleep-wrap .audio-sleep {
+  padding-left: 2px;
+}
+
+.audio-sleep-wrap .audio-sleep:hover {
+  background: transparent;
+}
+
+.audio-sleep-icon {
+  flex-shrink: 0;
 }
 
 .audio-generating {
@@ -1229,23 +1328,36 @@ select {
 
 @media (max-width: 768px) {
   .audio-player {
+    flex-wrap: wrap;
     padding: 10px 12px;
-    gap: 10px;
+    gap: 8px;
   }
 
   .audio-play-btn {
-    width: 40px;
-    height: 40px;
+    width: 34px;
+    height: 34px;
+  }
+
+  .audio-progress-container {
+    order: 3;
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
+  .audio-controls-right {
+    margin-left: auto;
   }
 
   .audio-time {
     font-size: var(--text-2xs);
-    min-width: 32px;
+    min-width: 30px;
   }
 
-  .audio-speed {
-    padding: 3px 6px;
+  .audio-speed,
+  .audio-sleep,
+  .audio-skip-btn {
     font-size: var(--text-2xs);
+    padding: 3px 5px;
   }
 }
 
@@ -2578,8 +2690,8 @@ select {
 /* PWA Styles */
 .toast {
   position: fixed;
-  /* Sit above the bottom tab bar, and above the install banner when it shows */
-  bottom: calc(var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px))) + var(--install-banner-height, 0px) + 12px);
+  /* Sit above the bottom tab bar, mini-player, and install banner when shown */
+  bottom: calc(var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px))) + var(--mini-player-height, 0px) + var(--install-banner-height, 0px) + 12px);
   /* Centered horizontally via logical properties instead of left: 50% +
      transform: translateX(-50%) — leaves transform free for the hide/show
      slide below instead of the two having to compose in one declaration. */
@@ -2650,17 +2762,150 @@ select {
   pointer-events: none;
 }
 
-/* Install App Banner — full-bleed strip sitting directly above the bottom
-   tab bar, tinted with the app's accent color rather than floating as a
-   dark pill like .toast. --bottom-nav-height is the tab bar's measured
-   height, safe-area padding included (set by syncBottomBarHeights in
-   app.js); the fallback matches its rendered ~71px (10px+10px padding,
-   34px icon chip, 4px gap, ~12px label, 1px border). */
-.install-banner {
+/* Persistent Audio Mini-Player — docked directly above the bottom tab bar
+   when the reading pane is closed while audio or browser TTS is active. */
+.audio-mini-player {
   position: fixed;
   left: 0;
   right: 0;
   bottom: var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px)));
+  z-index: 91;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.06);
+}
+
+.audio-mini-progress-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--bg-tertiary);
+}
+
+.audio-mini-progress {
+  height: 100%;
+  width: 0%;
+  background: var(--primary);
+  transition: width 0.15s linear;
+}
+
+.audio-mini-content {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px calc(16px + env(safe-area-inset-right, 0px)) 10px calc(16px + env(safe-area-inset-left, 0px));
+  max-width: 960px;
+  margin-inline: auto;
+}
+
+.audio-mini-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.audio-mini-play-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--primary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.audio-mini-play-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--primary-dark);
+}
+
+.audio-mini-play-btn svg.hidden {
+  display: none;
+}
+
+.audio-mini-title {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  min-width: 0;
+  flex: 1;
+}
+
+.audio-mini-title:hover {
+  color: var(--primary);
+}
+
+.audio-mini-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.audio-mini-skip-btn {
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.audio-mini-skip-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text);
+}
+
+.audio-mini-close-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.audio-mini-close-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text);
+}
+
+/* Install App Banner — full-bleed strip sitting directly above the bottom
+   tab bar (and above the audio mini-player when it shows), tinted with the
+   app's accent color rather than floating as a dark pill like .toast. */
+.install-banner {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px))) + var(--mini-player-height, 0px));
   z-index: 90;
   display: flex;
   align-items: center;
@@ -2849,10 +3094,10 @@ select {
    Bottom Tab Bar Layout
    ========================================================================== */
 
-/* Leave room so the fixed bottom bar (and the install banner, when it
-   shows) never covers the last row of content */
+/* Leave room so the fixed bottom bar (and the mini-player / install banner,
+   when shown) never covers the last row of content */
 .content {
-  padding-bottom: calc(var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px))) + var(--install-banner-height, 0px) + 12px);
+  padding-bottom: calc(var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px))) + var(--mini-player-height, 0px) + var(--install-banner-height, 0px) + 12px);
 }
 
 /* Bottom navigation bar */
