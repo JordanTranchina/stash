@@ -16,6 +16,10 @@ const corsHeaders = {
 
 const BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
+// Lightweight columns returned to callers on save/dedup responses. Avoids
+// detoasting, serializing, and transferring `content` (up to 100 KB) and `fts`.
+const SAVE_RESPONSE_COLUMNS = "id, url, title, site_name, created_at";
+
 // Hosts that wrap the real article behind a redirect/interstitial page (share
 // sheets, link shorteners). When we land on one of these we try to discover the
 // canonical destination and re-fetch it so Readability sees the real article.
@@ -697,7 +701,7 @@ serve(async (req) => {
     const { data, error } = await supabase
       .from("saves")
       .insert(saveData)
-      .select()
+      .select(SAVE_RESPONSE_COLUMNS)
       .maybeSingle();
 
     if (error) {
@@ -706,10 +710,12 @@ serve(async (req) => {
 
     if (!data) {
       // Look up the save this one collapsed into so the caller can link to it.
-      const { data: existing } = await supabase.rpc("stash_find_save_by_url", {
-        p_user_id: userId,
-        p_url: resolvedUrl,
-      });
+      const { data: existing } = await supabase
+        .rpc("stash_find_save_by_url", {
+          p_user_id: userId,
+          p_url: resolvedUrl,
+        })
+        .select(SAVE_RESPONSE_COLUMNS);
       const existingSave = Array.isArray(existing) ? existing[0] : existing;
 
       return new Response(

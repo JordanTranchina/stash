@@ -237,6 +237,70 @@ describe('StashSave.saveViaScrapeDetailed', () => {
     );
     expect(await StashSave.saveViaScrape({ url: 'x' }, 'access-token-123')).toBe(true);
   });
+
+  test('extracts duplicate and save_id from the projected metadata payload', async () => {
+    const captured = [];
+    const loadWithAnalytics = (payload) => {
+      const sandbox = {
+        self: {},
+        CONFIG,
+        StashAnalytics: { capture: (event, props) => captured.push({ event, props }) },
+        fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve(payload) }),
+      };
+      const code = fs.readFileSync(
+        path.join(__dirname, '..', '..', 'web', 'save-lib.js'),
+        'utf8'
+      );
+      vm.createContext(sandbox);
+      vm.runInContext(code, sandbox);
+      return sandbox.self.StashSave;
+    };
+
+    const freshSave = loadWithAnalytics({
+      success: true,
+      duplicate: false,
+      save: {
+        id: 'save-fresh-1',
+        url: 'https://example.com/article',
+        title: 'Example Article',
+        site_name: 'Example',
+        created_at: '2026-12-25T10:00:00.000Z',
+      },
+    });
+    const freshResult = await freshSave.saveViaScrapeDetailed(
+      { url: 'https://example.com/article', source: 'share-target' },
+      'access-token-123'
+    );
+    expect(freshResult).toEqual({ ok: true, duplicate: false });
+
+    const dupSave = loadWithAnalytics({
+      success: true,
+      duplicate: true,
+      save: {
+        id: 'save-dup-2',
+        url: 'https://example.com/article',
+        title: 'Example Article',
+        site_name: 'Example',
+        created_at: '2026-12-25T10:05:00.000Z',
+      },
+    });
+    const dupResult = await dupSave.saveViaScrapeDetailed(
+      { url: 'https://example.com/article', source: 'mobile-web' },
+      'access-token-123'
+    );
+    expect(dupResult).toEqual({ ok: true, duplicate: true });
+
+    expect(captured).toEqual([
+      {
+        event: 'save_created',
+        props: { source: 'share-target', duplicate: false, save_id: 'save-fresh-1' },
+      },
+      {
+        event: 'save_created',
+        props: { source: 'mobile-web', duplicate: true, save_id: 'save-dup-2' },
+      },
+    ]);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -402,5 +466,42 @@ describe('slug title fallback', () => {
 
   test('returns empty string for a slugless URL so callers fall back to Untitled', () => {
     expect(titleFromUrl('https://example.com/')).toBe('');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. Response column projection guard for supabase/functions/save-page/index.ts
+// ---------------------------------------------------------------------------
+
+describe('save-page response column projection', () => {
+  const savePageSource = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'supabase', 'functions', 'save-page', 'index.ts'),
+    'utf8'
+  );
+
+  test('defines SAVE_RESPONSE_COLUMNS without content or fts', () => {
+    const match = savePageSource.match(/const\s+SAVE_RESPONSE_COLUMNS\s*=\s*["']([^"']+)["']/);
+    expect(match).not.toBeNull();
+    const columns = match[1].split(',').map((c) => c.trim()).filter(Boolean);
+    expect(columns).toEqual(['id', 'url', 'title', 'site_name', 'created_at']);
+    expect(columns).not.toContain('content');
+    expect(columns).not.toContain('fts');
+    expect(columns).not.toContain('*');
+  });
+
+  test('passes explicit lightweight projections to .insert().select() and .rpc().select()', () => {
+    const insertSelectMatch = savePageSource.match(
+      /\.from\(\s*["']saves["']\s*\)\s*\.insert\(\s*saveData\s*\)\s*\.select\(\s*([^)\s][^)]*)\s*\)/
+    );
+    expect(insertSelectMatch).not.toBeNull();
+    expect(insertSelectMatch[1].trim()).toBe('SAVE_RESPONSE_COLUMNS');
+    expect(insertSelectMatch[1]).not.toMatch(/\b(content|fts)\b/);
+
+    const rpcSelectMatch = savePageSource.match(
+      /\.rpc\(\s*["']stash_find_save_by_url["']\s*,[\s\S]*?\)\s*\.select\(\s*([^)\s][^)]*)\s*\)/
+    );
+    expect(rpcSelectMatch).not.toBeNull();
+    expect(rpcSelectMatch[1].trim()).toBe('SAVE_RESPONSE_COLUMNS');
+    expect(rpcSelectMatch[1]).not.toMatch(/\b(content|fts)\b/);
   });
 });
