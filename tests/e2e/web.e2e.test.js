@@ -342,6 +342,206 @@ describe('Stash Web App — Invite Friends', () => {
     expect(await page.$eval('#invite-submit-btn', (e) => e.disabled)).toBe(true);
     expect(await page.$eval('#invite-email', (e) => e.disabled)).toBe(true);
   });
+
+  test('shows allowlist copy, copies invite link, and revokes pending invites to restore quota', async () => {
+    // Extend mock RPC to support revoke_invite and capture clipboard writes.
+    await page.evaluate(() => {
+      const invites = [{ email: 'already@example.com', joined: true }];
+      const state = () => ({ limit: 3, remaining: 3 - invites.length, invites: [...invites] });
+      window.__copiedText = null;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (txt) => { window.__copiedText = txt; },
+        },
+      });
+      window.stashApp.supabase.rpc = async (fn, args) => {
+        if (fn === 'my_invites') return { data: state(), error: null };
+        const email = args.p_email.trim().toLowerCase();
+        if (fn === 'invite_friend') {
+          invites.push({ email, joined: false });
+          return { data: state(), error: null };
+        }
+        if (fn === 'revoke_invite') {
+          const idx = invites.findIndex((i) => i.email === email && !i.joined);
+          if (idx === -1) return { data: null, error: { code: 'P0002', message: 'Invite not found.' } };
+          invites.splice(idx, 1);
+          return { data: state(), error: null };
+        }
+        return { data: null, error: { message: 'Unknown rpc' } };
+      };
+    });
+
+    await invite('typo@example.com');
+    const statusText = await page.$eval('#invite-status', (e) => e.textContent);
+    expect(statusText).toContain('allowlist');
+    expect(statusText).not.toContain('Invite sent');
+
+    // Copy invite link button is shown and copies ?invite=typo%40example.com
+    expect(await page.$eval('#invite-copy-bar', (e) => e.classList.contains('hidden'))).toBe(false);
+    await page.click('#invite-copy-btn');
+    await new Promise((r) => setTimeout(r, 50));
+    const copied = await page.evaluate(() => window.__copiedText);
+    expect(copied).toContain('?invite=typo%40example.com');
+
+    // Pending row has Copy link and Revoke buttons; joined row does not
+    const revokeBtns = await page.$$('.invite-revoke-btn');
+    expect(revokeBtns.length).toBe(1);
+
+    // Revoking restores quota from 1 left back to 2 left
+    await page.click('.invite-revoke-btn');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(await page.$eval('#invite-remaining', (e) => e.textContent)).toBe('2 of 3 invites left.');
+    expect(await page.$$eval('.invite-item-email', (els) => els.map((e) => e.textContent)))
+      .toEqual(['already@example.com']);
+  });
+});
+
+describe('Stash Web App — Auth recovery, OAuth errors, and invite prefill', () => {
+  test('shows invite-only notice and Forgot password? without overflowing card on desktop and mobile', async () => {
+    for (const vp of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+      await page.setViewport(vp);
+      await page.goto(INDEX_URL, { waitUntil: 'domcontentloaded', timeout: 20000 });
+      await new Promise((r) => setTimeout(r, 300));
+
+      const note = await page.$eval('.auth-invite-note', (e) => e.textContent);
+      expect(note).toContain('Invite-only');
+      expect(await page.$('#forgot-password-btn')).not.toBeNull();
+
+      const overflow = await page.evaluate(() => {
+        const card = document.querySelector('.auth-container');
+        const rect = card.getBoundingClientRect();
+        return {
+          horizontalOverflow: card.scrollWidth > card.clientWidth + 1,
+          fitsViewportWidth: rect.left >= 0 && rect.right <= window.innerWidth + 1,
+        };
+      });
+      expect(overflow.horizontalOverflow).toBe(false);
+      expect(overflow.fitsViewportWidth).toBe(true);
+    }
+    await page.setViewport({ width: 800, height: 600 });
+  });
+
+  test('parses OAuth error from URL hash, renders role=alert banner, and cleans URL', async () => {
+    const errUrl = `${INDEX_URL}#error=server_error&error_description=${encodeURIComponent(
+      'Database error saving new user: Stash is invite-only right now. Ask a current member to invite alex@example.com from Settings.'
+    )}`;
+    await page.goto('about:blank');
+    await page.goto(errUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    await new Promise((r) => setTimeout(r, 400));
+
+    const alertInfo = await page.$eval('#auth-alert', (el) => ({
+      hidden: el.classList.contains('hidden'),
+      role: el.getAttribute('role'),
+      text: el.textContent,
+    }));
+    expect(alertInfo.hidden).toBe(false);
+    expect(alertInfo.role).toBe('alert');
+    expect(alertInfo.text).toBe(
+      'Stash is invite-only right now. Ask a current member to invite alex@example.com from Settings.'
+    );
+    const remainingHash = await page.evaluate(() => window.location.hash);
+    expect(remainingHash).toBe('');
+  });
+
+  test('parses OAuth error from URL search while preserving ?invite= prefill', async () => {
+    const errUrl = `${INDEX_URL}?invite=${encodeURIComponent('alex@example.com')}&error=access_denied&error_description=${encodeURIComponent(
+      'Stash is invite-only right now. Ask a current member to invite alex@example.com from Settings.'
+    )}`;
+    await page.goto('about:blank');
+    await page.goto(errUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    await new Promise((r) => setTimeout(r, 400));
+
+    expect(await page.$eval('#auth-alert', (el) => el.classList.contains('hidden'))).toBe(false);
+    expect(await page.$eval('#email', (el) => el.value)).toBe('alex@example.com');
+    const search = await page.evaluate(() => window.location.search);
+    expect(search).not.toContain('error=');
+    expect(search).not.toContain('error_description=');
+    expect(search).toContain('invite=alex%40example.com');
+  });
+
+  test('pre-fills #email from ?invite= query parameter', async () => {
+    await page.goto(`${INDEX_URL}?invite=${encodeURIComponent('invited@example.com')}`, {
+      waitUntil: 'domcontentloaded',
+      timeout: 20000,
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(await page.$eval('#email', (e) => e.value)).toBe('invited@example.com');
+  });
+
+  test('shows full allowlist error on Create account and preserves sentence-case button labels', async () => {
+    await page.goto(INDEX_URL, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    await new Promise((r) => setTimeout(r, 400));
+
+    await page.evaluate(() => {
+      window.stashApp.supabase.auth.signUp = async () => ({
+        data: {},
+        error: {
+          message: 'Database error saving new user: Stash is invite-only right now. Ask a current member to invite stranger@example.com from Settings.',
+        },
+      });
+    });
+
+    await page.$eval('#email', (el) => { el.value = 'stranger@example.com'; });
+    await page.$eval('#password', (el) => { el.value = 'secret123'; });
+
+    await page.click('#signin-btn');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(await page.$eval('#signin-btn', (e) => e.textContent)).toBe('Sign in');
+
+    await page.click('#signup-btn');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(await page.$eval('#auth-error', (e) => e.textContent)).toBe(
+      'Stash is invite-only right now. Ask a current member to invite stranger@example.com from Settings.'
+    );
+    expect(await page.$eval('#signup-btn', (e) => e.textContent)).toBe('Create account');
+  });
+
+  test('supports Forgot password? reset email and PASSWORD_RECOVERY update flow', async () => {
+    await page.goto(INDEX_URL, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    await new Promise((r) => setTimeout(r, 400));
+
+    await page.evaluate(() => {
+      window.__resetCalledWith = null;
+      window.__updatePasswordCalledWith = null;
+      window.stashApp.supabase.auth.resetPasswordForEmail = async (email) => {
+        window.__resetCalledWith = email;
+        return { data: {}, error: null };
+      };
+      window.stashApp.supabase.auth.updateUser = async (payload) => {
+        window.__updatePasswordCalledWith = payload;
+        return { data: { user: { id: 'u1', email: 'member@example.com' } }, error: null };
+      };
+      window.stashApp.supabase.auth.getSession = async () => ({
+        data: { session: { access_token: 'tok', refresh_token: 'ref', expires_at: 9999999999, user: { id: 'u1', email: 'member@example.com' } } },
+        error: null,
+      });
+    });
+
+    // Step 1: Request password reset
+    await page.$eval('#email', (el) => { el.value = 'member@example.com'; });
+    await page.click('#forgot-password-btn');
+    expect(await page.$eval('#reset-request-form', (e) => e.classList.contains('hidden'))).toBe(false);
+    expect(await page.$eval('#reset-email', (e) => e.value)).toBe('member@example.com');
+
+    await page.click('#reset-request-btn');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(await page.evaluate(() => window.__resetCalledWith)).toBe('member@example.com');
+    expect(await page.$eval('#auth-message', (e) => e.textContent)).toContain('reset link');
+
+    // Step 2: Enter PASSWORD_RECOVERY mode and save a new password
+    await page.evaluate(() => {
+      window.stashApp.enterPasswordRecoveryMode();
+    });
+    expect(await page.$eval('#recovery-form', (e) => e.classList.contains('hidden'))).toBe(false);
+    await page.$eval('#recovery-password', (el) => { el.value = 'new-secure-pass'; });
+    await page.$eval('#recovery-password-confirm', (el) => { el.value = 'new-secure-pass'; });
+    await page.click('#recovery-submit-btn');
+    await new Promise((r) => setTimeout(r, 150));
+
+    expect(await page.evaluate(() => window.__updatePasswordCalledWith)).toEqual({ password: 'new-secure-pass' });
+    expect(await page.$eval('#main-screen', (e) => e.classList.contains('hidden'))).toBe(false);
+  });
 });
 
 describe('Search without a session (STASH-N)', () => {

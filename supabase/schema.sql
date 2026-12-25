@@ -238,7 +238,7 @@ begin
   if new.email is null
      or not exists (select 1 from allowed_emails where email = lower(new.email))
   then
-    raise exception 'Stash is invite-only right now. Ask Jordan to add % to the list.', new.email
+    raise exception 'Stash is invite-only right now. Ask a current member to invite % from Settings.', new.email
       using errcode = '42501';
   end if;
   return new;
@@ -330,10 +330,54 @@ begin
 end;
 $$;
 
+create or replace function public.revoke_invite(p_email text)
+returns json
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid   uuid := auth.uid();
+  v_email text := lower(btrim(coalesce(p_email, '')));
+begin
+  if v_uid is null then
+    raise exception 'Sign in to manage invites.' using errcode = '42501';
+  end if;
+
+  if v_email = '' then
+    raise exception 'That doesn''t look like an email address.' using errcode = '22023';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('invite_friend:' || v_uid::text));
+
+  if not exists (
+    select 1 from allowed_emails
+     where email = v_email and invited_by = v_uid
+  ) then
+    raise exception 'Invite not found.' using errcode = 'P0002';
+  end if;
+
+  if exists (select 1 from auth.users u where lower(u.email) = v_email) then
+    raise exception 'That person has already joined Stash.' using errcode = '22023';
+  end if;
+
+  delete from allowed_emails
+   where email = v_email
+     and invited_by = v_uid
+     and not exists (
+       select 1 from auth.users u where lower(u.email) = allowed_emails.email
+     );
+
+  return public.my_invites();
+end;
+$$;
+
 revoke all on function public.my_invites() from public, anon;
 revoke all on function public.invite_friend(text) from public, anon;
+revoke all on function public.revoke_invite(text) from public, anon;
 grant execute on function public.my_invites() to authenticated;
 grant execute on function public.invite_friend(text) to authenticated;
+grant execute on function public.revoke_invite(text) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Per-user podcast feeds
