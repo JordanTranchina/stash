@@ -205,6 +205,100 @@
                 </button>
               </div>
 
+              <div class="settings-section" id="capture-tools-section">
+                <h3>Capture Tools</h3>
+
+                <div class="settings-row capture-extension-row" id="chrome-extension-row">
+                  <button type="button" class="capture-extension-main" id="chrome-guide-toggle-btn" aria-expanded="false" aria-controls="chrome-install-guide">
+                    <span class="capture-tool-icon" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <line x1="2" y1="12" x2="22" y2="12"></line>
+                        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+                      </svg>
+                    </span>
+                    <span class="capture-tool-info">
+                      <span class="capture-tool-title">Chrome Extension</span>
+                      <span class="capture-tool-meta" id="chrome-extension-meta">v1.1.1 · GitHub Release</span>
+                    </span>
+                  </button>
+                  <div class="capture-extension-actions">
+                    <button type="button" class="capture-guide-info-btn" id="chrome-guide-info-btn" aria-label="How to install Chrome extension" aria-expanded="false" aria-controls="chrome-install-guide" title="Install guide">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <line x1="12" y1="16" x2="12" y2="12"></line>
+                        <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                      </svg>
+                    </button>
+                    <a class="capture-download-btn primary" id="chrome-extension-download-link" href="#" target="_blank" rel="noopener">Download Zip</a>
+                  </div>
+                </div>
+                <div class="settings-tooltip capture-install-guide hidden" id="chrome-install-guide">
+                  1. Unzip the downloaded folder. 2. Open <code>chrome://extensions</code> and enable Developer mode. 3. Click <strong>Load unpacked</strong> and select the folder.
+                </div>
+
+                <div class="settings-row capture-extension-row" id="firefox-extension-row">
+                  <button type="button" class="capture-extension-main" id="firefox-guide-toggle-btn" aria-expanded="false" aria-controls="firefox-install-guide">
+                    <span class="capture-tool-icon" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path>
+                        <path d="M2 12h20"></path>
+                      </svg>
+                    </span>
+                    <span class="capture-tool-info">
+                      <span class="capture-tool-title">Firefox Extension</span>
+                      <span class="capture-tool-meta" id="firefox-extension-meta">v1.1.1 · GitHub Release</span>
+                    </span>
+                  </button>
+                  <div class="capture-extension-actions">
+                    <button type="button" class="capture-guide-info-btn" id="firefox-guide-info-btn" aria-label="How to install Firefox extension" aria-expanded="false" aria-controls="firefox-install-guide" title="Install guide">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <line x1="12" y1="16" x2="12" y2="12"></line>
+                        <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                      </svg>
+                    </button>
+                    <a class="capture-download-btn secondary" id="firefox-extension-download-link" href="#" target="_blank" rel="noopener">Download Zip</a>
+                  </div>
+                </div>
+                <div class="settings-tooltip capture-install-guide hidden" id="firefox-install-guide">
+                  1. Unzip the downloaded folder. 2. Open <code>about:debugging#/runtime/this-firefox</code> and click <strong>Load Temporary Add-on</strong>. 3. Select <code>manifest.json</code> inside the folder.
+                </div>
+
+                <a class="settings-row capture-tool-row" id="bookmarklet-settings-link" href="bookmarklet.html" target="_blank" rel="noopener">
+                  <span class="capture-tool-icon" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+                    </svg>
+                  </span>
+                  <span class="capture-tool-info">
+                    <span class="capture-tool-title">Bookmarklet</span>
+                    <span class="capture-tool-meta">Drag-and-drop button for any browser</span>
+                  </span>
+                  <svg class="settings-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </a>
+
+                <button type="button" class="settings-row capture-tool-row" id="share-token-settings-btn">
+                  <span class="capture-tool-icon" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path>
+                      <polyline points="16 6 12 2 8 6"></polyline>
+                      <line x1="12" y1="2" x2="12" y2="15"></line>
+                    </svg>
+                  </span>
+                  <span class="capture-tool-info">
+                    <span class="capture-tool-title">Set Up Share Sheet Save</span>
+                    <span class="capture-tool-meta">One-tap Apple Shortcut for iPhone &amp; iPad</span>
+                  </span>
+                  <svg class="settings-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
+              </div>
+
               <div class="settings-section">
                 <h3>Appearance</h3>
                 <div class="settings-row theme-toggle-row">
@@ -263,17 +357,6 @@
                     <line x1="12" y1="3" x2="12" y2="15"></line>
                   </svg>
                   <span>Import from CSV</span>
-                  <svg class="settings-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="9 18 15 12 9 6"></polyline>
-                  </svg>
-                </button>
-                <button class="settings-row" id="share-token-settings-btn">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path>
-                    <polyline points="16 6 12 2 8 6"></polyline>
-                    <line x1="12" y1="2" x2="12" y2="15"></line>
-                  </svg>
-                  <span>Set Up Share Sheet Save</span>
                   <svg class="settings-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <polyline points="9 18 15 12 9 6"></polyline>
                   </svg>
@@ -535,7 +618,7 @@
           </button>
         </div>
         <div class="modal-body">
-          <p class="digest-description">Paste a link and Stash will fetch and save the full article, the same way the extension and bookmarklet do.</p>
+          <p class="digest-description">Paste a link and Stash will fetch and save the full article, the same way the <button type="button" class="inline-link-btn" id="add-url-capture-tools-link">extension</button> and <a href="bookmarklet.html" target="_blank" rel="noopener" class="inline-link" id="add-url-bookmarklet-link">bookmarklet</a> do.</p>
 
           <div class="digest-form">
             <div class="form-group">
