@@ -202,6 +202,7 @@ load remotely-hosted code, and keeps the web app's footprint small.
 | `article_read_progress` | Scroll position crosses 25/50/75/100% | `save_id`, `percent`, `dwell_seconds` (since the pane opened), `word_count` |
 | `sort_changed` | The sort order is changed | `sort`, `view` |
 | `search_performed` | Any debounced search runs, including one that returns nothing | `result_count` (0 when nothing matched), `query_length` |
+| `article_audio_requested` | "Listen to this article" is tapped and the request is accepted | `save_id` |
 | `audio_played` | TTS/podcast audio playback starts | `save_id` |
 | `import_completed` | A CSV import finishes | `total`, `imported`, `failed` |
 | `theme_changed` | Light/dark mode is toggled | `theme` |

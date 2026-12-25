@@ -672,3 +672,81 @@ describe('Stash Web App — Persistent Podcast Mini-Player, Resume & Chapters', 
     expect(afterTts.podcastPaused).toBe(true);
   });
 });
+
+describe('Article audio', () => {
+  const content = 'A sentence of the article. '.repeat(20);
+
+  // Opens an article with a stubbed session, Edge Function, and saves row.
+  const openArticle = async ({ status = 202, requestedMsAgo = null } = {}) => {
+    await page.goto(INDEX_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => window.stashApp && window.stashApp.authBootstrapped);
+    await page.evaluate(({ content, status, requestedMsAgo }) => {
+      const app = window.stashApp;
+      localStorage.clear();
+      if (requestedMsAgo !== null) {
+        localStorage.setItem('stash-audio-request-a1', String(Date.now() - requestedMsAgo));
+      }
+      window.audioRequests = [];
+      window.savedAudioUrl = null;
+      window.fetch = async (url, options) => {
+        if (!url.includes('/functions/v1/')) return new Response('{}'); // analytics
+        window.audioRequests.push({ url, body: JSON.parse(options.body) });
+        return new Response(JSON.stringify(status < 400 ? { success: true, audio_url: null } : { error: 'No luck' }), { status });
+      };
+      app.getAccessToken = async () => 'token';
+      app.getSignedAudioUrl = async () => 'data:audio/mpeg;base64,';
+      app.AUDIO_POLL_INTERVAL_MS = 50;
+      app.supabase.from = () => ({
+        select: () => ({ eq: () => ({ single: async () => ({ data: { audio_url: window.savedAudioUrl } }) }) }),
+      });
+      document.getElementById('auth-screen').classList.add('hidden');
+      document.getElementById('main-screen').classList.remove('hidden');
+      app.openReadingPane({ id: 'a1', title: 'T', content, created_at: new Date().toISOString() });
+    }, { content, status, requestedMsAgo });
+    await new Promise((r) => setTimeout(r, 400));
+  };
+
+  const visibleControl = () => page.evaluate(() =>
+    ['audio-player', 'audio-generating', 'audio-request-btn']
+      .filter((id) => !document.getElementById(id).classList.contains('hidden')));
+
+  afterEach(() => page.evaluate(() => window.stashApp.stopAudioPolling()));
+
+  test('an article without audio offers a button, not an endless spinner', async () => {
+    await openArticle();
+    expect(await visibleControl()).toEqual(['audio-request-btn']);
+  });
+
+  test('the button requests audio, waits, and then shows the player', async () => {
+    await openArticle();
+    await page.click('#audio-request-btn');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await visibleControl()).toEqual(['audio-generating']);
+    const requests = await page.evaluate(() => window.audioRequests);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toMatch(/\/functions\/v1\/request-article-audio$/);
+    expect(requests[0].body).toEqual({ saveId: 'a1' });
+
+    await page.evaluate(() => { window.savedAudioUrl = 'https://x/audio/a1.mp3'; });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await visibleControl()).toEqual(['audio-player']);
+  });
+
+  test('a refused request brings the button back and says why', async () => {
+    await openArticle({ status: 502 });
+    await page.click('#audio-request-btn');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await visibleControl()).toEqual(['audio-request-btn']);
+    expect(await page.evaluate(() => document.body.innerText)).toContain('No luck');
+  });
+
+  test('reopening the article during the wait still shows progress', async () => {
+    await openArticle({ requestedMsAgo: 60 * 1000 });
+    expect(await visibleControl()).toEqual(['audio-generating']);
+  });
+
+  test('a request that never finished can be tried again', async () => {
+    await openArticle({ requestedMsAgo: 11 * 60 * 1000 });
+    expect(await visibleControl()).toEqual(['audio-request-btn']);
+  });
+});

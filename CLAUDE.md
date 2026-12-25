@@ -61,6 +61,7 @@ Server-side logic that can't run in a browser extension or needs the `service_ro
 - `save-kindle` — imports parsed Kindle "My Clippings.txt" highlights.
 - `podcast-rss` — serves the `podcast_episodes` table as an RSS 2.0 feed for podcast apps.
 - `podcast-chapters` — serves chapter marker data for an episode.
+- `request-article-audio` — the reading pane's "Listen to this article" button. Checks that the caller owns the save, then dispatches `article-audio.yml`, which runs `podcast/article_audio.py` (edge-tts) and sets `saves.audio_url`. This is separate from the podcast pipeline below.
 
 Edge Functions pin dependencies via full URLs (`esm.sh`, `deno.land/std`) in each `index.ts`; there's no separate package manifest to update.
 
@@ -80,7 +81,6 @@ Required secrets (GitHub Actions / local `.env` via `python-dotenv`): `SUPABASE_
 
 - `bookmarklet/` — a single JS bookmarklet (`save-page.js`) for saving from any browser without an extension.
 - `ios-shortcut/` — Apple Shortcut for saving from Safari's share sheet on iOS (see its own `README.md`).
-- `tts/` — a standalone local Edge-TTS generator script (`tts.py`) plus a `launchd` plist (`com.stash.tts.plist`) for running it as a background service on macOS.
 
 ## Testing conventions
 
