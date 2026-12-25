@@ -251,7 +251,7 @@ uploading the built zips through each dashboard.
    **Open — planned as part of Phase 2** (see below), but scope it honestly: the
    Phase 2 retention job only reclaims the `podcasts` bucket (70 MB of the 386
    MB total). The `audio` bucket — 316 MB of per-save TTS files written by
-   `tts/tts.py`, keyed by save id, never expired — is the *larger* half and is a
+   `podcast/article_audio.py`, keyed by save id, never expired — is the *larger* half and is a
    separate follow-on. "Storage retention: done" would overstate it until that's
    also handled.
 
