@@ -53,17 +53,12 @@ page for on-demand generation of the whole queue. Scope it down: an
 single save's reading view, rather than only the full recent-saves queue.
 
 ### 6. Merge the two TTS paths
-`tts/tts.py` is a separate always-on daemon doing raw single-article
-narration (`en-US-AriaNeural`) that writes straight to `saves.audio_url`,
-running alongside the two-host podcast pipeline (`podcast/script.py`,
+`podcast/article_audio.py` does raw single-article narration on request
+(`en-US-AriaNeural`) and writes straight to `saves.audio_url`, alongside the two-host podcast pipeline (`podcast/script.py`,
 `en-US-AndrewNeural` / `en-US-AvaNeural`). Folding single-article narration
 into the podcast pipeline's chaptering/assembly code would mean one voice
 system instead of two, and "listen to just this article" could reuse
 episode infrastructure instead of a parallel one.
-
-Also: `tts/tts.py` has the Supabase URL, publishable key, and user ID
-hardcoded in plaintext at the top of the file (already committed). Worth
-moving to environment variables regardless of the merge above.
 
 ### 7. Surface "listen available" in the main list
 A card in the main saves list currently only shows read/archive/favorite
