@@ -102,6 +102,16 @@
   background: var(--bg-secondary);
 }
 
+[data-theme="dark"] .auth-alert {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: #fca5a5;
+}
+
+[data-theme="dark"] .invite-revoke-btn {
+  color: #fca5a5;
+}
+
 [data-theme="dark"] .header-sort-btn,
 [data-theme="dark"] .header-add-btn,
 [data-theme="dark"] .header-bug-btn {
@@ -142,6 +152,16 @@
 
 [data-theme="sepia"] .auth-container {
   background: var(--bg-secondary);
+}
+
+[data-theme="sepia"] .auth-alert {
+  background: #f9e2e0;
+  border-color: #e4b2ad;
+  color: #991b1b;
+}
+
+[data-theme="sepia"] .auth-link-btn {
+  color: var(--primary-dark);
 }
 
 [data-theme="sepia"] .header-sort-btn,
@@ -265,7 +285,7 @@ select {
 
 .auth-container {
   background: white;
-  padding: 48px;
+  padding: 40px 36px;
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   width: 100%;
@@ -274,7 +294,7 @@ select {
 
 .logo {
   text-align: center;
-  margin-bottom: 32px;
+  margin-bottom: 24px;
 }
 
 .logo-icon {
@@ -301,26 +321,99 @@ select {
   margin-top: 4px;
 }
 
-#auth-form {
+.logo .auth-invite-note {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  margin-top: 6px;
+}
+
+.auth-alert {
+  margin-bottom: 20px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: #fff1f2;
+  border: 1px solid #fecdd3;
+  color: #9f1239;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.auth-alert.hidden {
+  display: none;
+}
+
+#auth-form,
+.auth-subform {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-#auth-form input {
+.auth-subform.hidden {
+  display: none;
+}
+
+.auth-subform-title {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  color: var(--text);
+  text-align: center;
+  margin: 0;
+}
+
+.auth-subform-desc {
+  font-size: var(--text-md);
+  color: var(--text-secondary);
+  text-align: center;
+  margin: 0 0 4px;
+  line-height: 1.45;
+}
+
+#auth-form input,
+.auth-subform input {
   padding: 12px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
   /* 16px, not the --text-base (15px) used elsewhere: iOS Safari zooms the
      whole page in on any input whose text renders under 16px. */
   font-size: var(--text-lg);
   transition: border-color 0.15s;
 }
 
-#auth-form input:focus-visible {
+#auth-form input:focus-visible,
+.auth-subform input:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
   border-color: var(--primary);
+}
+
+.auth-forgot-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -4px;
+  margin-bottom: 4px;
+}
+
+.auth-link-btn {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--primary);
+  cursor: pointer;
+}
+
+.auth-link-btn:hover {
+  text-decoration: underline;
+}
+
+.auth-link-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .error {
@@ -1644,8 +1737,8 @@ select {
 
   /* Auth screen mobile */
   .auth-container {
-    padding: 32px 24px;
-    margin: 16px;
+    padding: 28px 20px;
+    margin: 12px 0;
   }
 
   .logo-icon {
@@ -2007,6 +2100,19 @@ select {
   cursor: not-allowed;
 }
 
+.invite-copy-bar {
+  display: flex;
+  justify-content: center;
+}
+
+.invite-copy-bar.hidden {
+  display: none;
+}
+
+.invite-copy-bar .btn {
+  width: 100%;
+}
+
 .invite-list {
   list-style: none;
   margin: 20px 0 0;
@@ -2021,7 +2127,7 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   font-size: var(--text-md);
 }
 
@@ -2030,6 +2136,23 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.invite-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.invite-action-btn {
+  padding: 4px 10px;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.invite-revoke-btn {
+  color: var(--danger-text);
 }
 
 .invite-item-badge {

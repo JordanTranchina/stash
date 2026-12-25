@@ -90,13 +90,25 @@ class StashApp {
       this.bugReporter.open();
     }
 
+    // Parse OAuth errors, ?invite= email prefill, and recovery-link hints
+    // before Supabase finishes bootstrapping the session.
+    this.inPasswordRecovery = false;
+    this.consumeAuthUrlParams();
+
     // Everything that touches user data waits on a real session. getSession()
     // resolves from the persisted token before the listener fires, so a
     // returning user never sees the auth screen flash.
     const { data: { session } } = await this.supabase.auth.getSession();
-    this.handleAuthChange(session);
+    if (!this.inPasswordRecovery) {
+      this.handleAuthChange(session);
+    }
 
     this.supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        this.enterPasswordRecoveryMode();
+        return;
+      }
+      if (this.inPasswordRecovery) return;
       this.handleAuthChange(session);
     });
 
@@ -389,6 +401,28 @@ class StashApp {
       this.signInWithGoogle();
     });
 
+    document.getElementById('forgot-password-btn')?.addEventListener('click', () => {
+      this.setAuthMode('reset');
+    });
+
+    document.getElementById('reset-back-btn')?.addEventListener('click', () => {
+      this.setAuthMode('signin');
+    });
+
+    document.getElementById('reset-request-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.requestPasswordReset();
+    });
+
+    document.getElementById('recovery-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.submitNewPassword();
+    });
+
+    document.getElementById('recovery-cancel-btn')?.addEventListener('click', () => {
+      this.cancelPasswordRecovery();
+    });
+
     document.getElementById('signout-btn')?.addEventListener('click', () => {
       this.signOut();
     });
@@ -639,6 +673,11 @@ class StashApp {
     document.getElementById('invite-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       this.sendInvite();
+    });
+    document.getElementById('invite-copy-btn')?.addEventListener('click', () => {
+      if (this._lastInvitedEmail) {
+        this.copyInviteLink(this._lastInvitedEmail, document.getElementById('invite-copy-btn'));
+      }
     });
 
     // Add URL Modal (manually ingest a single link)
@@ -1079,6 +1118,202 @@ class StashApp {
     this.maybeShowInstallToast();
   }
 
+  formatAuthError(message) {
+    if (!message) return '';
+    // Strip any Postgres/GoTrue prefix before the allowlist trigger's
+    // human-readable text while preserving every sentence of guidance.
+    const inviteMatch = message.match(/Stash is invite-only[\s\S]*/i)
+      || message.match(/[^:]*invite-only[\s\S]*/i);
+    return inviteMatch ? inviteMatch[0].trim() : message.trim();
+  }
+
+  showAuthAlert(message) {
+    const alertEl = document.getElementById('auth-alert');
+    if (!alertEl) return;
+    if (!message) {
+      alertEl.textContent = '';
+      alertEl.classList.add('hidden');
+      return;
+    }
+    alertEl.textContent = message;
+    alertEl.classList.remove('hidden');
+  }
+
+  consumeAuthUrlParams() {
+    const searchParams = new URLSearchParams(window.location.search);
+    const rawHash = window.location.hash.replace(/^#/, '');
+    const hashParams = rawHash.includes('=') ? new URLSearchParams(rawHash) : null;
+
+    // Pre-fill email when arriving from a shared /?invite=<email> link.
+    const inviteEmail = searchParams.get('invite')?.trim();
+    if (inviteEmail) {
+      const emailInput = document.getElementById('email');
+      if (emailInput) emailInput.value = inviteEmail;
+    }
+
+    // Detect Supabase recovery redirect before getSession() can swap to main screen.
+    if (hashParams?.get('type') === 'recovery' || searchParams.get('type') === 'recovery') {
+      this.enterPasswordRecoveryMode();
+    }
+
+    // Parse OAuth error parameters from hash or search, render alert, and clean URL.
+    const errorDesc = hashParams?.get('error_description') || searchParams.get('error_description');
+    const errorCode = hashParams?.get('error') || searchParams.get('error');
+
+    if (errorDesc || errorCode) {
+      const rawMessage = errorDesc || errorCode;
+      this.showAuthAlert(this.formatAuthError(rawMessage));
+
+      const errorKeys = ['error', 'error_code', 'error_description'];
+      errorKeys.forEach((k) => {
+        searchParams.delete(k);
+        hashParams?.delete(k);
+      });
+
+      const nextSearch = searchParams.toString();
+      const nextHash = hashParams ? hashParams.toString() : rawHash;
+      const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${nextHash ? `#${nextHash}` : ''}`;
+      try {
+        window.history.replaceState(null, '', cleanUrl);
+      } catch (_) {}
+    }
+  }
+
+  setAuthMode(mode) {
+    const signinView = document.getElementById('auth-signin-view');
+    const resetForm = document.getElementById('reset-request-form');
+    const recoveryForm = document.getElementById('recovery-form');
+    const errorEl = document.getElementById('auth-error');
+    const messageEl = document.getElementById('auth-message');
+
+    if (errorEl) errorEl.textContent = '';
+    if (messageEl) messageEl.textContent = '';
+    if (mode !== 'signin') {
+      this.showAuthAlert('');
+    }
+
+    signinView?.classList.toggle('hidden', mode !== 'signin');
+    resetForm?.classList.toggle('hidden', mode !== 'reset');
+    recoveryForm?.classList.toggle('hidden', mode !== 'recovery');
+
+    if (mode === 'reset') {
+      const emailVal = document.getElementById('email')?.value?.trim() || '';
+      const resetInput = document.getElementById('reset-email');
+      if (resetInput) {
+        if (emailVal && !resetInput.value) resetInput.value = emailVal;
+        resetInput.focus();
+      }
+    } else if (mode === 'recovery') {
+      document.getElementById('recovery-password')?.focus();
+    }
+  }
+
+  enterPasswordRecoveryMode() {
+    this.inPasswordRecovery = true;
+    this.showAuthScreen();
+    this.setAuthMode('recovery');
+  }
+
+  async cancelPasswordRecovery() {
+    this.inPasswordRecovery = false;
+    this.setAuthMode('signin');
+    const pwd = document.getElementById('recovery-password');
+    const confirm = document.getElementById('recovery-password-confirm');
+    if (pwd) pwd.value = '';
+    if (confirm) confirm.value = '';
+    try {
+      await this.supabase.auth.signOut();
+    } catch (_) {}
+  }
+
+  async requestPasswordReset() {
+    const input = document.getElementById('reset-email');
+    const btn = document.getElementById('reset-request-btn');
+    const errorEl = document.getElementById('auth-error');
+    const messageEl = document.getElementById('auth-message');
+    const email = input.value.trim();
+
+    errorEl.textContent = '';
+    messageEl.textContent = '';
+
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      errorEl.textContent = 'Please enter a valid email address';
+      input.focus();
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = 'Sending...';
+
+    const { error } = await this.supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: window.location.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : window.location.href.split(/[?#]/)[0],
+    });
+
+    if (error) {
+      errorEl.textContent = error.message;
+    } else {
+      messageEl.textContent = 'Check your email for a password reset link.';
+    }
+
+    btn.disabled = false;
+    btn.textContent = 'Send reset link';
+  }
+
+  async submitNewPassword() {
+    const passwordInput = document.getElementById('recovery-password');
+    const confirmInput = document.getElementById('recovery-password-confirm');
+    const btn = document.getElementById('recovery-submit-btn');
+    const errorEl = document.getElementById('auth-error');
+    const messageEl = document.getElementById('auth-message');
+
+    const password = passwordInput.value;
+    const confirm = confirmInput.value;
+
+    errorEl.textContent = '';
+    messageEl.textContent = '';
+
+    if (password.length < 6) {
+      errorEl.textContent = 'Password must be at least 6 characters';
+      passwordInput.focus();
+      return;
+    }
+
+    if (password !== confirm) {
+      errorEl.textContent = 'Passwords do not match';
+      confirmInput.focus();
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = 'Saving...';
+
+    const { error } = await this.supabase.auth.updateUser({ password });
+
+    btn.disabled = false;
+    btn.textContent = 'Save new password';
+
+    if (error) {
+      errorEl.textContent = error.message;
+      return;
+    }
+
+    passwordInput.value = '';
+    confirmInput.value = '';
+    this.inPasswordRecovery = false;
+    this.setAuthMode('signin');
+
+    const { data: { session } } = await this.supabase.auth.getSession();
+    if (session) {
+      this.authBootstrapped = false;
+      this.handleAuthChange(session);
+      this.showToast('Password updated!');
+    } else {
+      messageEl.textContent = 'Password updated. You can now sign in.';
+    }
+  }
+
   async signIn() {
     const email = document.getElementById('email').value;
     const password = document.getElementById('password').value;
@@ -1088,6 +1323,7 @@ class StashApp {
     btn.disabled = true;
     btn.textContent = 'Signing in...';
     errorEl.textContent = '';
+    this.showAuthAlert('');
 
     const { error } = await this.supabase.auth.signInWithPassword({
       email,
@@ -1099,7 +1335,7 @@ class StashApp {
     }
 
     btn.disabled = false;
-    btn.textContent = 'Sign In';
+    btn.textContent = 'Sign in';
   }
 
   async signUp() {
@@ -1123,6 +1359,7 @@ class StashApp {
     btn.textContent = 'Creating account...';
     errorEl.textContent = '';
     messageEl.textContent = '';
+    this.showAuthAlert('');
 
     const { error } = await this.supabase.auth.signUp({
       email,
@@ -1130,21 +1367,19 @@ class StashApp {
     });
 
     if (error) {
-      // The invite allowlist trigger raises its own human-readable message;
-      // surface just that sentence instead of the Postgres wrapper around it.
-      const inviteMatch = error.message.match(/[^.:]*invite-only[^.]*\.?/i);
-      errorEl.textContent = inviteMatch ? inviteMatch[0].trim() : error.message;
+      errorEl.textContent = this.formatAuthError(error.message);
     } else {
       messageEl.textContent = 'Check your email to confirm your account!';
     }
 
     btn.disabled = false;
-    btn.textContent = 'Create Account';
+    btn.textContent = 'Create account';
   }
 
   async signInWithGoogle() {
     const errorEl = document.getElementById('auth-error');
     errorEl.textContent = '';
+    this.showAuthAlert('');
 
     const { error } = await this.supabase.auth.signInWithOAuth({
       provider: 'google',
@@ -3362,7 +3597,35 @@ class StashApp {
   hideInviteModal() {
     this.closeModal(document.getElementById('invite-modal'));
     document.getElementById('invite-status').classList.add('hidden');
+    document.getElementById('invite-copy-bar')?.classList.add('hidden');
     document.getElementById('invite-email').value = '';
+    this._lastInvitedEmail = null;
+  }
+
+  buildInviteLink(email) {
+    const normalized = email.trim().toLowerCase();
+    const base = window.location.origin && window.location.origin !== 'null'
+      ? `${window.location.origin}/`
+      : window.location.href.split(/[?#]/)[0];
+    return `${base}?invite=${encodeURIComponent(normalized)}`;
+  }
+
+  async copyInviteLink(email, buttonEl) {
+    const link = this.buildInviteLink(email);
+    try {
+      await navigator.clipboard.writeText(link);
+      if (buttonEl) {
+        const original = buttonEl.textContent;
+        buttonEl.textContent = 'Copied!';
+        setTimeout(() => {
+          if (buttonEl.textContent === 'Copied!') buttonEl.textContent = original;
+        }, 2000);
+      }
+      this.showInviteStatus(`Invite link copied for ${email.toLowerCase()}.`, 'success');
+    } catch (error) {
+      console.error('Error copying invite link:', error);
+      this.showInviteStatus(`Couldn't copy automatically. Share this link: ${link}`, 'error');
+    }
   }
 
   async loadInvites() {
@@ -3381,9 +3644,11 @@ class StashApp {
   async sendInvite() {
     const input = document.getElementById('invite-email');
     const button = document.getElementById('invite-submit-btn');
+    const copyBar = document.getElementById('invite-copy-bar');
     const email = input.value.trim();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
       this.showInviteStatus("That doesn't look like an email address.", 'error');
+      copyBar?.classList.add('hidden');
       input.focus();
       return;
     }
@@ -3392,18 +3657,50 @@ class StashApp {
     try {
       const { data, error } = await this.supabase.rpc('invite_friend', { p_email: email });
       if (error) throw error;
+      const normalized = email.toLowerCase();
       input.value = '';
+      this._lastInvitedEmail = normalized;
       this.renderInvites(data);
-      this.showInviteStatus(`Invite sent. Tell ${email.toLowerCase()} to sign in to Stash with that email.`, 'success');
+      this.showInviteStatus(
+        `${normalized} is now on the allowlist. Share their invite link so they can sign in.`,
+        'success'
+      );
+      copyBar?.classList.remove('hidden');
     } catch (error) {
       console.error('Error sending invite:', error);
       // invite_friend() raises plain-English messages (already listed, out of
       // invites, bad email); anything else is a network or server fault.
       const known = error?.code && ['22023', '23505', '54000', '42501'].includes(error.code);
-      this.showInviteStatus(known ? error.message : "Couldn't send the invite. Try again.", 'error');
+      this.showInviteStatus(known ? error.message : "Couldn't add the invite. Try again.", 'error');
+      copyBar?.classList.add('hidden');
     } finally {
       // Stays disabled when no invites are left; renderInvites set that.
       button.disabled = this._invitesRemaining === 0;
+    }
+  }
+
+  async revokeInvite(email, buttonEl) {
+    if (buttonEl) {
+      buttonEl.disabled = true;
+      buttonEl.textContent = 'Revoking…';
+    }
+    try {
+      const { data, error } = await this.supabase.rpc('revoke_invite', { p_email: email });
+      if (error) throw error;
+      if (this._lastInvitedEmail === email.toLowerCase()) {
+        this._lastInvitedEmail = null;
+        document.getElementById('invite-copy-bar')?.classList.add('hidden');
+      }
+      this.renderInvites(data);
+      this.showInviteStatus(`Revoked invite for ${email.toLowerCase()}.`, 'success');
+    } catch (error) {
+      console.error('Error revoking invite:', error);
+      const known = error?.code && ['22023', '42501', 'P0002'].includes(error.code);
+      this.showInviteStatus(known ? error.message : "Couldn't revoke the invite. Try again.", 'error');
+      if (buttonEl) {
+        buttonEl.disabled = false;
+        buttonEl.textContent = 'Revoke';
+      }
     }
   }
 
@@ -3426,10 +3723,31 @@ class StashApp {
       const email = document.createElement('span');
       email.className = 'invite-item-email';
       email.textContent = invite.email;
-      const badge = document.createElement('span');
-      badge.className = `invite-item-badge${invite.joined ? ' joined' : ''}`;
-      badge.textContent = invite.joined ? 'Joined' : 'Invited';
-      li.append(email, badge);
+
+      if (invite.joined) {
+        const badge = document.createElement('span');
+        badge.className = 'invite-item-badge joined';
+        badge.textContent = 'Joined';
+        li.append(email, badge);
+      } else {
+        const actions = document.createElement('div');
+        actions.className = 'invite-item-actions';
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'btn secondary invite-action-btn invite-copy-row-btn';
+        copyBtn.textContent = 'Copy link';
+        copyBtn.addEventListener('click', () => this.copyInviteLink(invite.email, copyBtn));
+
+        const revokeBtn = document.createElement('button');
+        revokeBtn.type = 'button';
+        revokeBtn.className = 'btn secondary invite-action-btn invite-revoke-btn';
+        revokeBtn.textContent = 'Revoke';
+        revokeBtn.addEventListener('click', () => this.revokeInvite(invite.email, revokeBtn));
+
+        actions.append(copyBtn, revokeBtn);
+        li.append(email, actions);
+      }
       return li;
     }));
     list.classList.toggle('hidden', invites.length === 0);

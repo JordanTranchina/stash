@@ -365,6 +365,34 @@ def test_friend_invites(user_a_id, token_a, token_b, suffix, password):
     resp = sign_up(friends[3], password)
     check(signed_up_user_id(resp) is None, "an email that was not invited cannot sign up")
 
+    # Revoking invites: only the inviter can revoke, and only while unjoined.
+    resp = rpc("revoke_invite", token_b, {"p_email": friends[1]})
+    check(
+        resp.status_code != 200 and allowlist_row(friends[1]) is not None,
+        "user B cannot revoke user A's invite",
+    )
+    resp = rpc("revoke_invite", None, {"p_email": friends[1]})
+    check(
+        resp.status_code != 200 and allowlist_row(friends[1]) is not None,
+        "a signed-out caller cannot revoke an invite",
+    )
+    resp = rpc("revoke_invite", token_a, {"p_email": friends[0]})
+    check(
+        resp.status_code != 200 and allowlist_row(friends[0]) is not None,
+        "user A cannot revoke an invite after the friend has joined",
+    )
+    resp = rpc("revoke_invite", token_a, {"p_email": friends[1]})
+    data = resp.json() if resp.status_code == 200 else {}
+    check(
+        resp.status_code == 200 and data.get("remaining") == 1 and allowlist_row(friends[1]) is None,
+        "user A can revoke an unjoined invite and recover 1 slot",
+    )
+    resp = rpc("invite_friend", token_a, {"p_email": friends[3]})
+    check(
+        resp.status_code == 200 and resp.json().get("remaining") == 0,
+        "after revoking one unjoined invite, user A can invite another friend",
+    )
+
 
 def main():
     suffix = uuid.uuid4().hex[:10]
