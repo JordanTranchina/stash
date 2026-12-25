@@ -403,6 +403,8 @@ describe('Browser TTS fallback & persistent audio player', () => {
       requestAnimationFrame: (cb) => cb(),
       setTimeout,
       clearTimeout,
+      setInterval,
+      clearInterval,
       Date,
       CONFIG: {},
     };

@@ -10,7 +10,7 @@ A simple, self-hosted read-it-later app. Save articles and highlights to your ow
 - **Web App** - Access your saves from any device
 - **CSV Import** - Bring your reading list over from Pocket, Instapaper, Omnivore, and other read-it-later services
 - **Full-Text Search** - Find anything you've saved
-- **Text-to-Speech** - Basic audio generation (Edge TTS)
+- **Text-to-Speech** - Tap "Listen to this article" to make an audio version (Edge TTS)
 - **Listen Later** - Turn your saved articles into a conversational AI podcast with an RSS feed
 - **YouTube Transcripts** - Save a YouTube video and its transcript becomes a Listen Later input, just like an article
 - **iOS Shortcut** - Save from Safari on iPhone/iPad
@@ -66,7 +66,6 @@ stash/
 ├── extension/          # Chrome extension (MV3, service worker background)
 ├── extension-firefox/  # Firefox extension (MV3, event page background)
 ├── web/                # Web app (PWA)
-├── tts/                # Text-to-speech generator
 ├── bookmarklet/        # Universal save bookmarklet
 ├── ios-shortcut/       # iOS Shortcut for Safari
 └── supabase/           # Database schema & Edge Functions

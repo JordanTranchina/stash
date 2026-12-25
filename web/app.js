@@ -49,6 +49,12 @@ class StashApp {
     this.AUDIO_POS_INDEX_KEY = 'stash-audio-pos-index';
     this.AUDIO_POS_MAX_ENTRIES = 50;
     this._lastAudioPosSaveAt = 0;
+    // Article audio is made by a GitHub Actions run, which can't tell the app
+    // that it failed. After this long without a result, offer a retry.
+    // Longer than timeout-minutes in article-audio.yml.
+    this.AUDIO_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
+    this.AUDIO_POLL_INTERVAL_MS = 10 * 1000;
+    this.audioPollTimer = null;
 
     // Reading pane scroll-chrome state
     this.lastReadingScrollTop = 0;
@@ -576,6 +582,10 @@ class StashApp {
 
     document.getElementById('audio-forward-btn')?.addEventListener('click', () => {
       this.skipAudio(15);
+    });
+
+    document.getElementById('audio-request-btn')?.addEventListener('click', () => {
+      this.requestArticleAudio();
     });
 
     document.getElementById('audio-speed')?.addEventListener('change', (e) => {
@@ -1107,7 +1117,7 @@ class StashApp {
           if (this.currentSave && this.currentSave.id === updatedSave.id) {
             // Only refresh if audio_url changed (avoid unnecessary re-renders)
             if (this.currentSave.audio_url !== updatedSave.audio_url) {
-              this.openReadingPane(updatedSave);
+              this.applyArticleAudio(this.currentSave, updatedSave.audio_url);
             }
           }
           
@@ -2587,28 +2597,36 @@ class StashApp {
   }
 
   // Shows the audio player using pre-generated audio when save.audio_url is
-  // available, or falls back to browser speechSynthesis for articles over 100
-  // characters when voices are available. Never shows #audio-generating when
-  // save.audio_url is absent.
+  // available, the "making" indicator only while an on-request audio job is
+  // running, browser speechSynthesis fallback when voices are available, or an
+  // on-request button when there's enough text and browser TTS isn't available.
   updateAudioIndicator(save) {
     const audioPlayer = document.getElementById('audio-player');
     const audioGenerating = document.getElementById('audio-generating');
+    const audioRequestBtn = document.getElementById('audio-request-btn');
     if (!audioPlayer || !audioGenerating) return;
 
-    audioGenerating.classList.add('hidden');
+    this.stopAudioPolling();
+
+    const hasText = !save.highlight && (save.content || '').length > 100;
+    const isPending = !save.audio_url && this.isAudioRequestPending(save.id);
 
     if (this.audioSave && this.audioSave.id === save.id) {
       if (save.audio_url && this.audioMode !== 'audio') {
-        // Realtime audio_url arrived while playing browser TTS — upgrade smoothly
+        // Realtime or polled audio_url arrived while playing browser TTS — upgrade smoothly
         audioPlayer.classList.remove('hidden');
+        audioGenerating.classList.add('hidden');
+        audioRequestBtn?.classList.add('hidden');
         this.hideMiniPlayer();
         this.initAudio(save.audio_url, save);
         return;
       }
-      if ((this.audioMode === 'audio' && this.audio) || (this.audioMode === 'tts' && this.tts)) {
+      if ((this.audioMode === 'audio' && this.audio) || (this.audioMode === 'tts' && this.tts && !isPending)) {
         // Reopening the same article or full content loaded while already active
         this.audioSave = save;
         audioPlayer.classList.remove('hidden');
+        audioGenerating.classList.add('hidden');
+        audioRequestBtn?.classList.add('hidden');
         this.hideMiniPlayer();
         this.syncAudioUI();
         return;
@@ -2617,13 +2635,110 @@ class StashApp {
 
     if (save.audio_url) {
       audioPlayer.classList.remove('hidden');
+      audioGenerating.classList.add('hidden');
+      audioRequestBtn?.classList.add('hidden');
       this.initAudio(save.audio_url, save);
-    } else if (save.content && save.content.length > 100 && !save.highlight && this.canUseBrowserTTS()) {
+    } else if (isPending) {
+      audioPlayer.classList.add('hidden');
+      audioGenerating.classList.remove('hidden');
+      audioRequestBtn?.classList.add('hidden');
+      this.startAudioPolling(save);
+    } else if (hasText && this.canUseBrowserTTS()) {
       audioPlayer.classList.remove('hidden');
+      audioGenerating.classList.add('hidden');
+      audioRequestBtn?.classList.add('hidden');
       this.initBrowserTTS(save);
+    } else if (hasText) {
+      audioPlayer.classList.add('hidden');
+      audioGenerating.classList.add('hidden');
+      audioRequestBtn?.classList.remove('hidden');
     } else {
       audioPlayer.classList.add('hidden');
+      audioGenerating.classList.add('hidden');
+      audioRequestBtn?.classList.add('hidden');
     }
+  }
+
+  // Request times live in localStorage so that closing the article or the app
+  // during the wait doesn't bring the button back.
+  audioRequestKey(saveId) {
+    return `stash-audio-request-${saveId}`;
+  }
+
+  isAudioRequestPending(saveId) {
+    const key = this.audioRequestKey(saveId);
+    const requestedAt = Number(localStorage.getItem(key));
+    if (!requestedAt) return false;
+    if (Date.now() - requestedAt < this.AUDIO_REQUEST_TIMEOUT_MS) return true;
+    localStorage.removeItem(key);
+    return false;
+  }
+
+  async requestArticleAudio() {
+    const save = this.currentSave;
+    if (!save || this.isAudioRequestPending(save.id)) return;
+
+    localStorage.setItem(this.audioRequestKey(save.id), String(Date.now()));
+    this.updateAudioIndicator(save);
+
+    let message = "Couldn't start the audio. Check your connection and try again.";
+    try {
+      const token = await this.getAccessToken();
+      if (!token) {
+        message = 'Please sign in again to make audio.';
+        throw new Error('no-session');
+      }
+      const res = await fetch(`${CONFIG.SUPABASE_URL}/functions/v1/request-article-audio`, {
+        method: 'POST',
+        headers: {
+          apikey: CONFIG.SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ saveId: save.id }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        message = body.error || "Couldn't start the audio. Try again in a bit.";
+        throw new Error(`request-article-audio returned ${res.status}`);
+      }
+      window.StashAnalytics?.capture('article_audio_requested', { save_id: save.id });
+      if (body.audio_url) this.applyArticleAudio(save, body.audio_url);
+    } catch (e) {
+      console.error('requestArticleAudio failed:', e);
+      localStorage.removeItem(this.audioRequestKey(save.id));
+      if (this.currentSave === save) this.updateAudioIndicator(save);
+      this.showToast(message, null, true);
+    }
+  }
+
+  // Updates only the audio controls, so the reader keeps their place.
+  applyArticleAudio(save, audioUrl) {
+    save.audio_url = audioUrl;
+    localStorage.removeItem(this.audioRequestKey(save.id));
+    if (this.currentSave === save) this.updateAudioIndicator(save);
+  }
+
+  // Backup for the realtime channel, which drops while a phone is locked.
+  startAudioPolling(save) {
+    this.audioPollTimer = setInterval(async () => {
+      if (!this.isAudioRequestPending(save.id)) {
+        this.updateAudioIndicator(save);
+        this.showToast("The audio didn't finish. Try again.", null, true);
+        return;
+      }
+      const { data } = await this.supabase
+        .from('saves')
+        .select('audio_url')
+        .eq('id', save.id)
+        .single();
+      if (data?.audio_url && !save.audio_url) this.applyArticleAudio(save, data.audio_url);
+    }, this.AUDIO_POLL_INTERVAL_MS);
+  }
+
+  stopAudioPolling() {
+    clearInterval(this.audioPollTimer);
+    this.audioPollTimer = null;
   }
 
   // Renders the reading pane body from whatever text is available: the full
@@ -2715,6 +2830,7 @@ class StashApp {
     } else {
       this.stopAudio();
     }
+    this.stopAudioPolling();
     // Persist any progress made since the last debounced save before we
     // lose the reference to currentSave.
     this.flushReadingProgress();
@@ -3000,14 +3116,11 @@ class StashApp {
     // Extract filename from URL and get a signed URL
     const filename = url.split('/').pop();
     const signedUrl = await this.getSignedAudioUrl(filename);
+    // The reader closed or switched articles while the URL was loading.
+    if (save && (!this.currentSave || this.currentSave.id !== save.id)) return;
 
     if (!signedUrl) {
       console.error('Failed to get signed URL for audio');
-      return;
-    }
-
-    // Bail if the user switched to a different article while signing was in flight
-    if (save && this.currentSave && this.currentSave.id !== save.id) {
       return;
     }
 

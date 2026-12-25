@@ -1300,6 +1300,10 @@ select {
   flex-shrink: 0;
 }
 
+.audio-request-btn {
+  margin-bottom: 20px;
+}
+
 .audio-generating {
   display: flex;
   align-items: center;

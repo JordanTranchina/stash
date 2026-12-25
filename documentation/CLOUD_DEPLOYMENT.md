@@ -139,6 +139,13 @@ Secrets:
 Apply `supabase/migrations/20260906_podcast_generation_requests.sql`
 (`supabase db push`). Deploy: `supabase functions deploy request-podcast`.
 
+### `request-article-audio` function (in-app "Listen to this article")
+
+Starts `article-audio.yml` for one save. It uses the same `GITHUB_TOKEN` /
+`GITHUB_REPO` secrets as `request-podcast`, and the workflow uses the same
+repository secrets as the podcast, so there is nothing new to set. The MP3 goes
+into the `audio` Storage bucket.
+
 ## 4. Summary of Key Locations
 
 | Secret | Rotation/Redo Link | Cloud Deployment Link (to set) |
