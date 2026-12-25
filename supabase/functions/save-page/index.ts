@@ -475,6 +475,92 @@ async function fetchBlockedArticleHtml(url: string): Promise<string> {
   }
 }
 
+function parseValidIsoDate(input: unknown): string | null {
+  if (!input) return null;
+  const d = new Date(input as string | number | Date);
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+// Atomically bump an already-scraped non-highlight save before spending any
+// upstream fetches or DOM parses. Returns the updated save row on a hit, or
+// null when the URL is new, link-only (empty content), or the RPC errors.
+async function tryBumpExistingSave(
+  supabase: any,
+  userId: string,
+  url: string,
+  createdAtIso: string | null,
+): Promise<Record<string, unknown> | null> {
+  const { data, error } = await supabase.rpc("stash_bump_existing_save", {
+    p_user_id: userId,
+    p_url: url,
+    p_created_at: createdAtIso,
+  });
+  if (error) {
+    console.error("Pre-scrape duplicate check failed:", error);
+    return null;
+  }
+  const existingSave = Array.isArray(data) ? data[0] : data;
+  return existingSave || null;
+}
+
+// Scrape a non-prefetched URL. For public X status URLs, query the syndication
+// embed endpoint directly first so we avoid fetching and parsing X's login-wall
+// HTML. Falls back to fetchArticleHtml + extractArticle when the embed lookup
+// returns null (withheld/protected posts) or for non-status/non-X URLs.
+async function scrapeNonPrefetchedArticle(
+  url: string,
+  deps: any = {
+    fetchXPost,
+    fetchArticleHtml,
+    fetchBlockedArticleHtml,
+    extractArticle,
+  },
+): Promise<{ article: any; resolvedUrl: string }> {
+  if (isXHost(url) && xStatusId(url)) {
+    const post = await deps.fetchXPost(url);
+    if (post) {
+      return { article: post, resolvedUrl: url };
+    }
+
+    const { html, finalUrl } = await deps.fetchArticleHtml(url);
+    const article = html ? deps.extractArticle(html, finalUrl) : null;
+    if (article) {
+      article.content = "";
+      article.site_name = "X";
+    }
+    return { article, resolvedUrl: finalUrl };
+  }
+
+  // Server-side fetch, following share-link/redirect wrappers to the real
+  // article so we scrape the full content the way Pocket does. Some sites
+  // (Medium and other bot-blocked or paywalled pages) refuse the fetch —
+  // that's handled by the graceful fallback below, not by failing the save.
+  let { html, finalUrl } = await deps.fetchArticleHtml(url);
+  // Bot-blocked sites (Axios, OpenAI, …) refuse every server-side fetch.
+  // X is left out: its fallback is the embed endpoint below.
+  if (!html && !isXHost(finalUrl)) {
+    html = await deps.fetchBlockedArticleHtml(finalUrl);
+  }
+  let article = html ? deps.extractArticle(html, finalUrl) : null;
+
+  // On X (e.g. a t.co redirect to a status, or an X Article URL without a
+  // status id), whatever Readability found is the login wall, not the post, so
+  // never keep it as the body. Swap in the real text from X's embed endpoint
+  // when we can get it; otherwise keep only the page metadata so the save is
+  // an honest link rather than a wall of X's own chrome.
+  if (isXHost(finalUrl)) {
+    const post = await deps.fetchXPost(finalUrl);
+    if (post) {
+      article = { ...(article || {}), ...post };
+    } else if (article) {
+      article.content = "";
+      article.site_name = "X";
+    }
+  }
+
+  return { article, resolvedUrl: finalUrl };
+}
+
 serve(async (req) => {
   // Handle CORS preflight
   if (req.method === "OPTIONS") {
@@ -570,6 +656,23 @@ serve(async (req) => {
       );
     }
 
+    const createdAtIso = parseValidIsoDate(created_at);
+
+    // Pre-scrape duplicate short-circuit: when the caller didn't send
+    // prefetched content and this isn't a highlight save, check if an already-
+    // scraped row exists for this URL and bump it atomically before making any
+    // upstream fetches. Link-only saves (empty content) return no row so they
+    // fall through to scraping and backfill via stash_dedup_save().
+    if (!prefetched && !highlight) {
+      const existingSave = await tryBumpExistingSave(supabase, userId, url, createdAtIso);
+      if (existingSave) {
+        return new Response(
+          JSON.stringify({ success: true, duplicate: true, save: existingSave }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+    }
+
     let article: any = null;
     let resolvedUrl = url;
 
@@ -586,32 +689,9 @@ serve(async (req) => {
         published_at: prefetched.published_at || null,
       };
     } else {
-      // Server-side fetch, following share-link/redirect wrappers to the real
-      // article so we scrape the full content the way Pocket does. Some sites
-      // (Medium and other bot-blocked or paywalled pages) refuse the fetch —
-      // that's handled by the graceful fallback below, not by failing the save.
-      let { html, finalUrl } = await fetchArticleHtml(url);
-      resolvedUrl = finalUrl;
-      // Bot-blocked sites (Axios, OpenAI, …) refuse every server-side fetch.
-      // X is left out: its fallback is the embed endpoint below.
-      if (!html && !isXHost(finalUrl)) {
-        html = await fetchBlockedArticleHtml(finalUrl);
-      }
-      article = html ? extractArticle(html, finalUrl) : null;
-
-      // On X, whatever Readability found is the login wall, not the post, so
-      // never keep it as the body. Swap in the real text from X's embed
-      // endpoint when we can get it; otherwise keep only the page metadata so
-      // the save is an honest link rather than a wall of X's own chrome.
-      if (isXHost(finalUrl)) {
-        const post = await fetchXPost(finalUrl);
-        if (post) {
-          article = { ...(article || {}), ...post };
-        } else if (article) {
-          article.content = "";
-          article.site_name = "X";
-        }
-      }
+      const scraped = await scrapeNonPrefetchedArticle(url);
+      article = scraped.article;
+      resolvedUrl = scraped.resolvedUrl;
     }
 
     // If the page couldn't be fetched/scraped (bot-blocked, paywalled, origin
@@ -668,11 +748,8 @@ serve(async (req) => {
     // passes the original time_added so imported articles keep their order).
     // Ignore anything that isn't a valid date so we fall back to the column
     // default (now()).
-    if (created_at) {
-      const d = new Date(created_at);
-      if (!isNaN(d.getTime())) {
-        saveData.created_at = d.toISOString();
-      }
+    if (createdAtIso) {
+      saveData.created_at = createdAtIso;
     }
 
     // The article's own publish date, when the source page exposed one.
