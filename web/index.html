@@ -426,30 +426,47 @@
           <div id="reading-meta" class="reading-meta"></div>
           <!-- Audio Player -->
           <div id="audio-player" class="audio-player hidden">
-            <button class="audio-play-btn" id="audio-play-btn" title="Play audio" aria-label="Play audio">
-              <svg class="play-icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+            <button type="button" class="audio-play-btn" id="audio-play-btn" title="Play audio" aria-label="Play audio">
+              <svg class="play-icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
                 <polygon points="5 3 19 12 5 21 5 3"></polygon>
               </svg>
-              <svg class="pause-icon hidden" width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+              <svg class="pause-icon hidden" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
                 <rect x="6" y="4" width="4" height="16"></rect>
                 <rect x="14" y="4" width="4" height="16"></rect>
               </svg>
             </button>
+            <div class="audio-skip-group">
+              <button type="button" class="audio-skip-btn" id="audio-rewind-btn" title="Rewind 15 seconds" aria-label="Rewind 15 seconds">-15s</button>
+              <button type="button" class="audio-skip-btn" id="audio-forward-btn" title="Forward 15 seconds" aria-label="Forward 15 seconds">+15s</button>
+            </div>
             <div class="audio-progress-container">
               <div class="audio-time" id="audio-current">0:00</div>
-              <div class="audio-progress-bar" id="audio-progress-bar">
+              <div class="audio-progress-bar" id="audio-progress-bar" role="slider" aria-label="Audio progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                 <div class="audio-progress" id="audio-progress"></div>
               </div>
               <div class="audio-time" id="audio-duration">0:00</div>
             </div>
-            <select class="audio-speed" id="audio-speed" title="Playback speed">
-              <option value="0.75">0.75x</option>
-              <option value="1" selected>1x</option>
-              <option value="1.1">1.1x</option>
-              <option value="1.25">1.25x</option>
-              <option value="1.5">1.5x</option>
-              <option value="2">2x</option>
-            </select>
+            <div class="audio-controls-right">
+              <select class="audio-speed" id="audio-speed" title="Playback speed" aria-label="Playback speed">
+                <option value="0.75">0.75x</option>
+                <option value="1" selected>1x</option>
+                <option value="1.1">1.1x</option>
+                <option value="1.25">1.25x</option>
+                <option value="1.5">1.5x</option>
+                <option value="2">2x</option>
+              </select>
+              <label class="audio-sleep-wrap" title="Sleep timer">
+                <svg class="audio-sleep-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                </svg>
+                <select class="audio-sleep" id="audio-sleep" aria-label="Sleep timer">
+                  <option value="off" selected>Off</option>
+                  <option value="15">15m</option>
+                  <option value="30">30m</option>
+                  <option value="end">End</option>
+                </select>
+              </label>
+            </div>
           </div>
           <div id="audio-generating" class="audio-generating hidden">
             <div class="audio-generating-spinner"></div>
@@ -829,6 +846,38 @@
         <div class="modal-footer">
           <button class="btn secondary" id="bug-report-cancel-btn">Cancel</button>
           <button class="btn primary" id="bug-report-submit-btn">Submit</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Persistent Audio Mini-Player. Docked directly above the bottom tab bar
+         when the reading pane is closed while audio or browser TTS is active. -->
+    <div id="audio-mini-player" class="audio-mini-player hidden" role="region" aria-label="Audio mini player">
+      <div class="audio-mini-progress-bar" id="audio-mini-progress-bar">
+        <div class="audio-mini-progress" id="audio-mini-progress"></div>
+      </div>
+      <div class="audio-mini-content">
+        <div class="audio-mini-left">
+          <button type="button" class="audio-mini-play-btn" id="audio-mini-play-btn" title="Play or pause audio" aria-label="Pause audio">
+            <svg class="play-icon hidden" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="5 3 19 12 5 21 5 3"></polygon>
+            </svg>
+            <svg class="pause-icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="6" y="4" width="4" height="16"></rect>
+              <rect x="14" y="4" width="4" height="16"></rect>
+            </svg>
+          </button>
+          <button type="button" class="audio-mini-title" id="audio-mini-title" title="Return to article"></button>
+        </div>
+        <div class="audio-mini-actions">
+          <button type="button" class="audio-mini-skip-btn" id="audio-mini-rewind-btn" title="Rewind 15 seconds" aria-label="Rewind 15 seconds">-15s</button>
+          <button type="button" class="audio-mini-skip-btn" id="audio-mini-forward-btn" title="Forward 15 seconds" aria-label="Forward 15 seconds">+15s</button>
+          <button type="button" class="audio-mini-close-btn" id="audio-mini-close-btn" title="Close audio player" aria-label="Close audio player">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
         </div>
       </div>
     </div>
