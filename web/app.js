@@ -36,7 +36,7 @@ class StashApp {
     this.OFFLINE_PRELOAD_DAYS = 30;
     this.OFFLINE_PRELOAD_COUNT = 100;
 
-    // Audio player state
+    // Audio player state (reading-pane TTS)
     this.audio = null;
     this.isPlaying = false;
     // Article audio is made by a GitHub Actions run, which can't tell the app
@@ -45,6 +45,19 @@ class StashApp {
     this.AUDIO_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
     this.AUDIO_POLL_INTERVAL_MS = 10 * 1000;
     this.audioPollTimer = null;
+
+    // Persistent podcast player state (lives outside #saves-container so
+    // switching views never destroys active playback)
+    this.podcastAudio = null;
+    this.currentPodcast = null;
+    this.podcastPlaying = false;
+    this.podcastEpisodes = [];
+    this._podcastEpisodesById = new Map();
+    this._expandedChapters = new Set();
+    this._collapsedActiveChapters = new Set();
+    this._lastPodcastPositionSaveAt = 0;
+    this._pendingPodcastSeek = null;
+    this.podcastSpeed = window.StashPodcastPlayer?.getPreferredSpeed?.() || 1;
 
     // Reading pane scroll-chrome state
     this.lastReadingScrollTop = 0;
@@ -144,6 +157,7 @@ class StashApp {
       window.StashAnalytics?.identify?.(session.user.id);
       window.StashAnalytics?.capture('signed_in');
       this.showMainScreen();
+      this.restoreLastPodcast();
       this.loadData();
       this.openDeepLinkSave();
       this.syncPendingShares();
@@ -154,6 +168,7 @@ class StashApp {
       window.StashAnalytics?.capture('signed_out');
       window.StashAnalytics?.identify?.(null);
       this.teardownRealtime();
+      this.dismissPodcastPlayer({ clearLast: false });
       this.saves = [];
       this.showAuthScreen();
     }
@@ -583,6 +598,9 @@ class StashApp {
         this.audio.currentTime = percent * this.audio.duration;
       }
     });
+
+    // Persistent podcast mini-player & episode card controls
+    this.bindPodcastEvents();
 
     // Podcast Settings Modal (host personalities)
     const podcastModal = document.getElementById('podcast-modal');
@@ -1021,9 +1039,12 @@ class StashApp {
     const root = document.documentElement.style;
     const nav = document.querySelector('.bottom-nav');
     const banner = document.getElementById('install-toast');
+    const miniPlayer = document.getElementById('podcast-mini-player');
     root.setProperty('--bottom-nav-height', `${nav?.offsetHeight || 0}px`);
     const bannerShown = banner && !banner.classList.contains('hidden');
     root.setProperty('--install-banner-height', `${bannerShown ? banner.offsetHeight : 0}px`);
+    const miniShown = miniPlayer && !miniPlayer.classList.contains('hidden');
+    root.setProperty('--mini-player-height', `${miniShown ? miniPlayer.offsetHeight : 0}px`);
   }
 
   watchBottomBars() {
@@ -1032,8 +1053,10 @@ class StashApp {
     const observer = new ResizeObserver(() => this.syncBottomBarHeights());
     const nav = document.querySelector('.bottom-nav');
     const banner = document.getElementById('install-toast');
+    const miniPlayer = document.getElementById('podcast-mini-player');
     if (nav) observer.observe(nav);
     if (banner) observer.observe(banner);
+    if (miniPlayer) observer.observe(miniPlayer);
   }
 
   setupRealtime() {
@@ -2185,7 +2208,7 @@ class StashApp {
     const [{ data, error }, { data: feed }] = await Promise.all([
       this.supabase
         .from('podcast_episodes')
-        .select('id, title, description, audio_url, duration_seconds, created_at, artwork_url')
+        .select('id, title, description, audio_url, duration_seconds, created_at, artwork_url, chapters')
         .order('created_at', { ascending: false }),
       this.supabase
         .from('podcast_feeds')
@@ -2196,7 +2219,26 @@ class StashApp {
 
     loading.classList.add('hidden');
 
-    const episodes = (!error && data) ? data : [];
+    const playerLib = window.StashPodcastPlayer;
+    const episodes = (!error && data)
+      ? data.map((ep) => ({
+          ...ep,
+          chapters: playerLib ? playerLib.normalizeChapters(ep.chapters) : [],
+        }))
+      : [];
+    this.podcastEpisodes = episodes;
+    this._podcastEpisodesById = new Map(episodes.map((ep) => [String(ep.id), ep]));
+
+    // Keep the currently loaded episode's metadata (e.g. chapters) fresh if it
+    // was restored from localStorage before the Supabase list finished loading.
+    if (this.currentPodcast) {
+      const fresh = this._podcastEpisodesById.get(String(this.currentPodcast.id));
+      if (fresh) {
+        this.currentPodcast = { ...this.currentPodcast, ...fresh };
+        playerLib?.saveLastEpisode(undefined, this.currentPodcast);
+      }
+    }
+
     const isOwner = this.user && this.user.id === CONFIG.OWNER_USER_ID;
     // Everyone gets a self-serve "make one now" button. It POSTs to the
     // `request-podcast` Edge Function, which rate-limits per user and then
@@ -2237,26 +2279,7 @@ class StashApp {
       return;
     }
 
-    const cards = episodes.map(ep => {
-      const date = new Date(ep.created_at).toLocaleDateString('en-US', {
-        month: 'long', day: 'numeric', year: 'numeric'
-      });
-      const duration = ep.duration_seconds ? this.formatTime(ep.duration_seconds) : '';
-      return `
-        <div class="podcast-episode" data-id="${ep.id}">
-          <div class="podcast-episode-header">
-            ${ep.artwork_url ? `<img class="podcast-episode-artwork" src="${this.safeImageUrl(ep.artwork_url)}" alt="" loading="lazy" decoding="async">` : ''}
-            <div class="podcast-episode-header-text">
-              <div class="podcast-episode-title">${this.escapeHtml(ep.title || 'Untitled Episode')}</div>
-              <div class="podcast-episode-meta">${date}${duration ? ` · ${duration}` : ''}</div>
-            </div>
-          </div>
-          ${ep.description ? `<div class="podcast-episode-desc">${ep.description}</div>` : ''}
-          ${ep.audio_url
-            ? `<audio class="podcast-audio" controls preload="none" src="${this.escapeHtml(ep.audio_url)}"></audio>`
-            : `<div class="podcast-episode-pending">⏳ Audio is still being generated…</div>`}
-        </div>`;
-    }).join('');
+    const cards = episodes.map((ep) => this.renderPodcastEpisodeCard(ep)).join('');
 
     container.innerHTML = `
       <div class="podcasts-view">
@@ -2268,6 +2291,754 @@ class StashApp {
         </div>
         <div class="podcasts-list">${cards}</div>
       </div>`;
+
+    this.syncPodcastUI();
+  }
+
+  renderPodcastEpisodeCard(ep) {
+    const playerLib = window.StashPodcastPlayer;
+    const epId = String(ep.id);
+    const isActive = this.currentPodcast && String(this.currentPodcast.id) === epId;
+    const date = ep.created_at
+      ? new Date(ep.created_at).toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        })
+      : '';
+    const durationSec = Number(ep.duration_seconds) || (isActive && Number.isFinite(this.podcastAudio?.duration) ? this.podcastAudio.duration : 0);
+    const durationLabel = durationSec > 0 ? (playerLib ? playerLib.formatTime(durationSec) : this.formatTime(durationSec)) : '';
+    const savedPos = playerLib ? playerLib.getEpisodePosition(undefined, epId) : 0;
+    const currentPos = isActive
+      ? (Number.isFinite(this.podcastAudio?.currentTime) ? this.podcastAudio.currentTime : savedPos)
+      : savedPos;
+    const chapters = playerLib ? playerLib.normalizeChapters(ep.chapters) : [];
+    const activeChapterIdx = isActive && playerLib
+      ? playerLib.getActiveChapterIndex(chapters, currentPos)
+      : -1;
+    const chaptersExpanded = isActive
+      ? !this._collapsedActiveChapters.has(epId)
+      : this._expandedChapters.has(epId);
+
+    const safeArt = ep.artwork_url ? this.safeImageUrl(ep.artwork_url) : '';
+    const artworkHtml = safeArt
+      ? `<img class="podcast-episode-artwork" src="${safeArt}" alt="" loading="lazy" decoding="async">`
+      : '';
+
+    const speedOptions = (playerLib?.SPEEDS || [0.75, 1, 1.1, 1.25, 1.5, 2])
+      .map((s) => `<option value="${s}"${Math.abs(s - this.podcastSpeed) < 0.001 ? ' selected' : ''}>${s}x</option>`)
+      .join('');
+
+    const chaptersHtml = chapters.length > 0 ? `
+      <div class="podcast-chapters">
+        <button
+          type="button"
+          class="podcast-chapters-toggle"
+          data-episode-id="${this.escapeHtml(epId)}"
+          aria-expanded="${chaptersExpanded ? 'true' : 'false'}"
+        >
+          <span>Chapters (${chapters.length})</span>
+          <svg class="podcast-chapters-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
+        <div class="podcast-chapters-list${chaptersExpanded ? '' : ' hidden'}">
+          ${chapters.map((ch, idx) => {
+            const isCurrentCh = idx === activeChapterIdx;
+            const timeLabel = playerLib ? playerLib.formatTime(ch.startTime) : this.formatTime(ch.startTime);
+            return `
+              <button
+                type="button"
+                class="podcast-chapter-row${isCurrentCh ? ' podcast-chapter-row--active' : ''}"
+                data-episode-id="${this.escapeHtml(epId)}"
+                data-start-time="${ch.startTime}"
+                data-chapter-index="${idx}"
+                ${isCurrentCh ? 'aria-current="true"' : ''}
+              >
+                <span class="podcast-chapter-time">${timeLabel}</span>
+                <span class="podcast-chapter-title">${this.escapeHtml(ch.title)}</span>
+              </button>`;
+          }).join('')}
+        </div>
+      </div>` : '';
+
+    if (isActive && ep.audio_url) {
+      const pct = durationSec > 0 ? Math.min(100, Math.max(0, (currentPos / durationSec) * 100)) : 0;
+      const elapsedText = playerLib ? playerLib.formatTime(currentPos) : this.formatTime(currentPos);
+      const remainingText = playerLib ? playerLib.formatRemaining(currentPos, durationSec) : '-0:00';
+      const statusLabel = this.podcastPlaying ? 'Playing' : 'Paused';
+
+      return `
+        <article class="podcast-episode podcast-episode--active" data-id="${this.escapeHtml(epId)}" data-episode-id="${this.escapeHtml(epId)}">
+          <div class="podcast-episode-header">
+            ${artworkHtml}
+            <div class="podcast-episode-header-body">
+              <div class="podcast-episode-top-row">
+                <span class="podcast-status-pill${this.podcastPlaying ? ' is-playing' : ''}" data-podcast-status>
+                  <span class="podcast-status-dot" aria-hidden="true"></span>
+                  <span class="podcast-status-text">${statusLabel}</span>
+                </span>
+                <div class="podcast-episode-meta">${date}${durationLabel ? ` · ${durationLabel}` : ''}</div>
+              </div>
+              <div class="podcast-episode-title">${this.escapeHtml(ep.title || 'Untitled Episode')}</div>
+            </div>
+          </div>
+          ${ep.description ? `<div class="podcast-episode-desc">${ep.description}</div>` : ''}
+          <div class="podcast-card-player">
+            <div class="podcast-card-scrub-wrap">
+              <div class="podcast-card-scrub-track" aria-hidden="true">
+                <div class="podcast-card-scrub-fill" data-card-progress style="width: ${pct.toFixed(2)}%;"></div>
+              </div>
+              <input
+                type="range"
+                class="podcast-card-scrub"
+                data-episode-id="${this.escapeHtml(epId)}"
+                min="0"
+                max="${Math.max(1, Math.floor(durationSec || 100))}"
+                step="1"
+                value="${Math.floor(currentPos)}"
+                aria-label="Seek episode"
+              >
+            </div>
+            <div class="podcast-card-times">
+              <span data-card-elapsed>${elapsedText}</span>
+              <span data-card-remaining>${remainingText}</span>
+            </div>
+            <div class="podcast-card-controls">
+              <button type="button" class="podcast-card-skip-btn podcast-card-back-btn" data-episode-id="${this.escapeHtml(epId)}" aria-label="Skip back 15 seconds">-15s</button>
+              <button type="button" class="podcast-play-btn podcast-play-btn--circle" data-episode-id="${this.escapeHtml(epId)}" aria-label="${this.podcastPlaying ? 'Pause' : 'Play'}">
+                <svg class="play-icon${this.podcastPlaying ? ' hidden' : ''}" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <polygon points="6 3 20 12 6 21 6 3"></polygon>
+                </svg>
+                <svg class="pause-icon${this.podcastPlaying ? '' : ' hidden'}" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="6" y="4" width="4" height="16"></rect>
+                  <rect x="14" y="4" width="4" height="16"></rect>
+                </svg>
+              </button>
+              <button type="button" class="podcast-card-skip-btn podcast-card-forward-btn" data-episode-id="${this.escapeHtml(epId)}" aria-label="Skip forward 30 seconds">+30s</button>
+              <select class="podcast-card-speed" data-episode-id="${this.escapeHtml(epId)}" aria-label="Playback speed" title="Playback speed">
+                ${speedOptions}
+              </select>
+            </div>
+          </div>
+          ${chaptersHtml}
+        </article>`;
+    }
+
+    const resumePct = savedPos > 0 && durationSec > 0 ? Math.min(100, Math.max(0, (savedPos / durationSec) * 100)) : 0;
+    const actionLabel = savedPos > 0
+      ? `Resume ${playerLib ? playerLib.formatTime(savedPos) : this.formatTime(savedPos)}`
+      : 'Play';
+
+    return `
+      <article class="podcast-episode" data-id="${this.escapeHtml(epId)}" data-episode-id="${this.escapeHtml(epId)}">
+        <div class="podcast-episode-header podcast-episode-header--inactive">
+          ${artworkHtml}
+          <div class="podcast-episode-header-body">
+            <div class="podcast-episode-title">${this.escapeHtml(ep.title || 'Untitled Episode')}</div>
+            <div class="podcast-episode-meta">${date}${durationLabel ? ` · ${durationLabel}` : ''}</div>
+          </div>
+          ${ep.audio_url ? `
+            <button type="button" class="podcast-play-btn podcast-resume-btn" data-episode-id="${this.escapeHtml(epId)}" aria-label="${this.escapeHtml(actionLabel)} ${this.escapeHtml(ep.title || 'episode')}">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="6 3 20 12 6 21 6 3"></polygon>
+              </svg>
+              <span>${actionLabel}</span>
+            </button>` : ''}
+        </div>
+        ${savedPos > 0 && ep.audio_url ? `
+          <div class="podcast-resume-bar" aria-hidden="true">
+            <div class="podcast-resume-bar-fill" style="width: ${resumePct.toFixed(1)}%;"></div>
+          </div>` : ''}
+        ${ep.description ? `<div class="podcast-episode-desc">${ep.description}</div>` : ''}
+        ${!ep.audio_url ? `<div class="podcast-episode-pending">⏳ Audio is still being generated…</div>` : ''}
+        ${chaptersHtml}
+      </article>`;
+  }
+
+  refreshPodcastCards() {
+    if (this.currentView !== 'podcasts' || !this.podcastEpisodes.length) return;
+    const list = document.querySelector('#saves-container .podcasts-list');
+    if (!list) return;
+    list.innerHTML = this.podcastEpisodes.map((ep) => this.renderPodcastEpisodeCard(ep)).join('');
+  }
+
+  bindPodcastEvents() {
+    const miniPlay = document.getElementById('mini-player-play');
+    const miniBack = document.getElementById('mini-player-back');
+    const miniForward = document.getElementById('mini-player-forward');
+    const miniSpeed = document.getElementById('mini-player-speed');
+    const miniScrub = document.getElementById('mini-player-scrub');
+    const miniDismiss = document.getElementById('mini-player-dismiss');
+    const miniInfo = document.querySelector('#podcast-mini-player .mini-player-info');
+
+    miniPlay?.addEventListener('click', () => this.togglePodcastPlayback());
+    miniBack?.addEventListener('click', () => this.seekPodcastBy(-15));
+    miniForward?.addEventListener('click', () => this.seekPodcastBy(30));
+    miniSpeed?.addEventListener('change', (e) => this.setPodcastSpeed(e.target.value));
+    miniScrub?.addEventListener('input', (e) => this.seekPodcastTo(parseFloat(e.target.value)));
+    miniScrub?.addEventListener('change', (e) => {
+      this.seekPodcastTo(parseFloat(e.target.value));
+      this.persistPodcastPosition(true);
+    });
+    miniDismiss?.addEventListener('click', () => this.dismissPodcastPlayer());
+    miniInfo?.addEventListener('click', () => {
+      if (this.currentView !== 'podcasts') {
+        this.setView('podcasts');
+      }
+    });
+
+    // Delegated podcast card interactions inside #saves-container
+    const savesContainer = document.getElementById('saves-container');
+    savesContainer?.addEventListener('click', (e) => {
+      const playBtn = e.target.closest('.podcast-play-btn');
+      if (playBtn) {
+        const epId = playBtn.dataset.episodeId;
+        if (this.currentPodcast && String(this.currentPodcast.id) === epId) {
+          this.togglePodcastPlayback();
+        } else {
+          const ep = this._podcastEpisodesById.get(epId);
+          if (ep) this.loadPodcastEpisode(ep, { autoplay: true });
+        }
+        return;
+      }
+
+      const backBtn = e.target.closest('.podcast-card-back-btn');
+      if (backBtn) {
+        this.seekPodcastBy(-15);
+        return;
+      }
+
+      const fwdBtn = e.target.closest('.podcast-card-forward-btn');
+      if (fwdBtn) {
+        this.seekPodcastBy(30);
+        return;
+      }
+
+      const chaptersToggle = e.target.closest('.podcast-chapters-toggle');
+      if (chaptersToggle) {
+        const epId = chaptersToggle.dataset.episodeId;
+        const isActive = this.currentPodcast && String(this.currentPodcast.id) === epId;
+        const listEl = chaptersToggle.nextElementSibling;
+        const nextExpanded = listEl ? listEl.classList.contains('hidden') : false;
+        if (isActive) {
+          if (nextExpanded) {
+            this._collapsedActiveChapters.delete(epId);
+          } else {
+            this._collapsedActiveChapters.add(epId);
+          }
+        } else {
+          if (nextExpanded) {
+            this._expandedChapters.add(epId);
+          } else {
+            this._expandedChapters.delete(epId);
+          }
+        }
+        listEl?.classList.toggle('hidden', !nextExpanded);
+        chaptersToggle.setAttribute('aria-expanded', String(nextExpanded));
+        return;
+      }
+
+      const chapterRow = e.target.closest('.podcast-chapter-row');
+      if (chapterRow) {
+        const epId = chapterRow.dataset.episodeId;
+        const startTime = Number(chapterRow.dataset.startTime);
+        if (!Number.isFinite(startTime)) return;
+        if (this.currentPodcast && String(this.currentPodcast.id) === epId) {
+          this.seekPodcastTo(startTime);
+          this.persistPodcastPosition(true);
+          if (!this.podcastPlaying) {
+            this.togglePodcastPlayback();
+          }
+        } else {
+          const ep = this._podcastEpisodesById.get(epId);
+          if (ep) {
+            this.loadPodcastEpisode(ep, { autoplay: true, seekTo: startTime });
+          }
+        }
+      }
+    });
+
+    savesContainer?.addEventListener('change', (e) => {
+      const speedSel = e.target.closest('.podcast-card-speed');
+      if (speedSel) {
+        this.setPodcastSpeed(speedSel.value);
+        return;
+      }
+      const scrub = e.target.closest('.podcast-card-scrub');
+      if (scrub) {
+        this.seekPodcastTo(parseFloat(scrub.value));
+        this.persistPodcastPosition(true);
+      }
+    });
+
+    savesContainer?.addEventListener('input', (e) => {
+      const scrub = e.target.closest('.podcast-card-scrub');
+      if (scrub) {
+        this.seekPodcastTo(parseFloat(scrub.value));
+      }
+    });
+
+    // Persist playback position when the page is hidden or unloaded
+    window.addEventListener('pagehide', () => this.persistPodcastPosition(true));
+    window.addEventListener('beforeunload', () => this.persistPodcastPosition(true));
+  }
+
+  initPodcastAudio() {
+    if (this.podcastAudio) return this.podcastAudio;
+    const audio = new Audio();
+    audio.preload = 'metadata';
+    audio.playbackRate = this.podcastSpeed;
+    this.podcastAudio = audio;
+
+    audio.addEventListener('loadedmetadata', () => {
+      audio.playbackRate = this.podcastSpeed;
+      if (this._pendingPodcastSeek !== null) {
+        const target = window.StashPodcastPlayer
+          ? window.StashPodcastPlayer.clampSeekTime(this._pendingPodcastSeek, audio.duration)
+          : Math.max(0, this._pendingPodcastSeek);
+        this._pendingPodcastSeek = null;
+        try {
+          audio.currentTime = target;
+        } catch {
+          // Ignore seek errors on unseekable streams.
+        }
+      }
+      this.syncPodcastUI();
+      this.updateMediaSessionPositionState();
+    });
+
+    audio.addEventListener('timeupdate', () => {
+      this.syncPodcastUI();
+      this.persistPodcastPosition(false);
+    });
+
+    audio.addEventListener('play', () => {
+      this.podcastPlaying = true;
+      audio.playbackRate = this.podcastSpeed;
+      this.syncPodcastUI();
+      this.updateMediaSessionPlaybackState('playing');
+      this.updateMediaSessionPositionState();
+    });
+
+    audio.addEventListener('pause', () => {
+      this.podcastPlaying = false;
+      this.persistPodcastPosition(true);
+      this.syncPodcastUI();
+      this.updateMediaSessionPlaybackState('paused');
+      this.updateMediaSessionPositionState();
+    });
+
+    audio.addEventListener('seeked', () => {
+      this.persistPodcastPosition(true);
+      this.syncPodcastUI();
+      this.updateMediaSessionPositionState();
+    });
+
+    audio.addEventListener('ended', () => {
+      this.podcastPlaying = false;
+      if (this.currentPodcast) {
+        window.StashPodcastPlayer?.clearEpisodePosition(undefined, this.currentPodcast.id);
+      }
+      this.syncPodcastUI();
+      this.refreshPodcastCards();
+      this.updateMediaSessionPlaybackState('none');
+    });
+
+    audio.addEventListener('error', (e) => {
+      console.error('Podcast audio error:', e);
+      this.podcastPlaying = false;
+      this.syncPodcastUI();
+    });
+
+    return audio;
+  }
+
+  restoreLastPodcast() {
+    const playerLib = window.StashPodcastPlayer;
+    if (!playerLib) return;
+    this.podcastSpeed = playerLib.getPreferredSpeed();
+    const lastEp = playerLib.getLastEpisode();
+    if (!lastEp) return;
+    const savedPos = playerLib.getEpisodePosition(undefined, lastEp.id);
+    this.loadPodcastEpisode(lastEp, { autoplay: false, seekTo: savedPos });
+  }
+
+  loadPodcastEpisode(episode, options = {}) {
+    if (!episode || !episode.audio_url) return;
+    const playerLib = window.StashPodcastPlayer;
+    const { autoplay = true, seekTo = null } = options;
+
+    // Save position of previous episode before switching
+    if (this.currentPodcast && String(this.currentPodcast.id) !== String(episode.id)) {
+      this.persistPodcastPosition(true);
+    }
+
+    const audio = this.initPodcastAudio();
+    const isSameEpisode = this.currentPodcast && String(this.currentPodcast.id) === String(episode.id);
+    const savedPos = playerLib ? playerLib.getEpisodePosition(undefined, episode.id) : 0;
+    const targetTime = seekTo !== null ? seekTo : savedPos;
+
+    this.currentPodcast = {
+      ...episode,
+      chapters: playerLib ? playerLib.normalizeChapters(episode.chapters) : [],
+    };
+    playerLib?.saveLastEpisode(undefined, this.currentPodcast);
+
+    if (!isSameEpisode || audio.src !== episode.audio_url) {
+      this._pendingPodcastSeek = targetTime > 0 ? targetTime : null;
+      audio.src = episode.audio_url;
+      audio.playbackRate = this.podcastSpeed;
+      if (targetTime > 0 && audio.readyState >= 1) {
+        const clamped = playerLib ? playerLib.clampSeekTime(targetTime, audio.duration) : targetTime;
+        this._pendingPodcastSeek = null;
+        try {
+          audio.currentTime = clamped;
+        } catch {
+          // Will apply on loadedmetadata.
+        }
+      }
+    } else if (seekTo !== null) {
+      this.seekPodcastTo(seekTo);
+    }
+
+    // Show docked mini-player and recalculate bottom spacing
+    const miniPlayer = document.getElementById('podcast-mini-player');
+    if (miniPlayer) {
+      miniPlayer.classList.remove('hidden');
+      this.syncBottomBarHeights();
+    }
+
+    this.updateMediaSessionMetadata();
+    this.registerMediaSessionHandlers();
+    this.refreshPodcastCards();
+    this.syncPodcastUI();
+
+    if (autoplay) {
+      this.pauseReadingTtsIfPlaying();
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          this.podcastPlaying = false;
+          this.syncPodcastUI();
+        });
+      }
+      window.StashAnalytics?.capture('podcast_played', { episode_id: episode.id });
+    }
+  }
+
+  pauseReadingTtsIfPlaying() {
+    if (this.audio && this.isPlaying) {
+      this.audio.pause();
+      this.isPlaying = false;
+      this.updatePlayButton();
+    }
+  }
+
+  togglePodcastPlayback() {
+    if (!this.currentPodcast) return;
+    const audio = this.initPodcastAudio();
+    if (this.podcastPlaying || !audio.paused) {
+      audio.pause();
+      this.podcastPlaying = false;
+      this.persistPodcastPosition(true);
+      this.syncPodcastUI();
+    } else {
+      this.pauseReadingTtsIfPlaying();
+      audio.playbackRate = this.podcastSpeed;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          this.podcastPlaying = false;
+          this.syncPodcastUI();
+        });
+      }
+    }
+  }
+
+  pausePodcastPlayback() {
+    if (!this.podcastAudio) return;
+    if (this.podcastPlaying || !this.podcastAudio.paused) {
+      this.podcastAudio.pause();
+      this.podcastPlaying = false;
+      this.persistPodcastPosition(true);
+      this.syncPodcastUI();
+    }
+  }
+
+  getPodcastDuration() {
+    const audioDur = this.podcastAudio?.duration;
+    if (Number.isFinite(audioDur) && audioDur > 0) return audioDur;
+    const epDur = Number(this.currentPodcast?.duration_seconds);
+    return Number.isFinite(epDur) && epDur > 0 ? epDur : 0;
+  }
+
+  seekPodcastBy(deltaSeconds) {
+    if (!this.currentPodcast || !this.podcastAudio) return;
+    const base = this._pendingPodcastSeek !== null
+      ? this._pendingPodcastSeek
+      : (Number.isFinite(this.podcastAudio.currentTime) ? this.podcastAudio.currentTime : 0);
+    this.seekPodcastTo(base + deltaSeconds);
+    this.persistPodcastPosition(true);
+  }
+
+  seekPodcastTo(seconds) {
+    if (!this.currentPodcast || !this.podcastAudio) return;
+    const playerLib = window.StashPodcastPlayer;
+    const duration = this.getPodcastDuration();
+    const clamped = playerLib ? playerLib.clampSeekTime(seconds, duration) : Math.max(0, seconds);
+    if (this.podcastAudio.readyState >= 1) {
+      this._pendingPodcastSeek = null;
+      try {
+        this.podcastAudio.currentTime = clamped;
+      } catch {
+        this._pendingPodcastSeek = clamped;
+      }
+    } else {
+      this._pendingPodcastSeek = clamped;
+    }
+    this.syncPodcastUI();
+    this.updateMediaSessionPositionState();
+  }
+
+  setPodcastSpeed(speed) {
+    const playerLib = window.StashPodcastPlayer;
+    const normalized = playerLib ? playerLib.savePreferredSpeed(undefined, speed) : (parseFloat(speed) || 1);
+    this.podcastSpeed = normalized;
+    if (this.podcastAudio) {
+      this.podcastAudio.playbackRate = normalized;
+    }
+    this.syncPodcastUI();
+    this.updateMediaSessionPositionState();
+  }
+
+  dismissPodcastPlayer(options = {}) {
+    const { clearLast = true } = options;
+    if (this.podcastAudio) {
+      this.persistPodcastPosition(true);
+      this.podcastAudio.pause();
+      this.podcastAudio.removeAttribute('src');
+      this.podcastAudio.load();
+    }
+    this.podcastPlaying = false;
+    this.currentPodcast = null;
+    this._pendingPodcastSeek = null;
+    if (clearLast) {
+      window.StashPodcastPlayer?.clearLastEpisode();
+    }
+    const miniPlayer = document.getElementById('podcast-mini-player');
+    if (miniPlayer) {
+      miniPlayer.classList.add('hidden');
+      this.syncBottomBarHeights();
+    }
+    this.updateMediaSessionPlaybackState('none');
+    this.refreshPodcastCards();
+  }
+
+  persistPodcastPosition(force = false) {
+    if (!this.currentPodcast || !this.podcastAudio) return;
+    const now = Date.now();
+    if (!force && now - this._lastPodcastPositionSaveAt < 5000) return;
+    this._lastPodcastPositionSaveAt = now;
+    const current = this._pendingPodcastSeek !== null
+      ? this._pendingPodcastSeek
+      : this.podcastAudio.currentTime;
+    const duration = this.getPodcastDuration();
+    window.StashPodcastPlayer?.saveEpisodePosition(undefined, this.currentPodcast.id, current, duration);
+  }
+
+  syncPodcastUI() {
+    const ep = this.currentPodcast;
+    if (!ep) return;
+    const playerLib = window.StashPodcastPlayer;
+    const duration = this.getPodcastDuration();
+    const current = this._pendingPodcastSeek !== null
+      ? this._pendingPodcastSeek
+      : (Number.isFinite(this.podcastAudio?.currentTime) ? this.podcastAudio.currentTime : 0);
+    const pct = duration > 0 ? Math.min(100, Math.max(0, (current / duration) * 100)) : 0;
+    const elapsedText = playerLib ? playerLib.formatTime(current) : this.formatTime(current);
+    const remainingText = playerLib ? playerLib.formatRemaining(current, duration) : '-0:00';
+
+    // 1. Update docked mini-player
+    const titleEl = document.getElementById('mini-player-title');
+    if (titleEl) titleEl.textContent = ep.title || 'Untitled Episode';
+
+    const artEl = document.getElementById('mini-player-artwork');
+    const artFallback = document.getElementById('mini-player-artwork-fallback');
+    if (artEl && artFallback) {
+      const safeArt = ep.artwork_url ? this.safeImageUrl(ep.artwork_url) : '';
+      if (safeArt) {
+        if (artEl.getAttribute('src') !== safeArt) artEl.setAttribute('src', safeArt);
+        artEl.classList.remove('hidden');
+        artFallback.classList.add('hidden');
+      } else {
+        artEl.classList.add('hidden');
+        artFallback.classList.remove('hidden');
+      }
+    }
+
+    const elapsedEl = document.getElementById('mini-player-elapsed');
+    if (elapsedEl) elapsedEl.textContent = elapsedText;
+    const remainingEl = document.getElementById('mini-player-remaining');
+    if (remainingEl) remainingEl.textContent = remainingText;
+
+    const progressEl = document.getElementById('mini-player-progress');
+    if (progressEl) progressEl.style.width = `${pct.toFixed(2)}%`;
+
+    const scrubEl = document.getElementById('mini-player-scrub');
+    if (scrubEl) {
+      scrubEl.max = String(Math.max(1, Math.floor(duration || 100)));
+      scrubEl.value = String(Math.floor(current));
+    }
+
+    const playBtn = document.getElementById('mini-player-play');
+    if (playBtn) {
+      playBtn.setAttribute('aria-label', this.podcastPlaying ? 'Pause' : 'Play');
+      playBtn.setAttribute('title', this.podcastPlaying ? 'Pause' : 'Play');
+      playBtn.querySelector('.play-icon')?.classList.toggle('hidden', this.podcastPlaying);
+      playBtn.querySelector('.pause-icon')?.classList.toggle('hidden', !this.podcastPlaying);
+    }
+
+    const speedSel = document.getElementById('mini-player-speed');
+    if (speedSel && String(speedSel.value) !== String(this.podcastSpeed)) {
+      speedSel.value = String(this.podcastSpeed);
+    }
+
+    // 2. Update active episode card in-place (if currently viewing Podcasts)
+    const activeCard = document.querySelector(`.podcast-episode--active[data-episode-id="${CSS.escape(String(ep.id))}"]`);
+    if (!activeCard) return;
+
+    const statusPill = activeCard.querySelector('[data-podcast-status]');
+    if (statusPill) {
+      statusPill.classList.toggle('is-playing', this.podcastPlaying);
+      const textEl = statusPill.querySelector('.podcast-status-text');
+      if (textEl) textEl.textContent = this.podcastPlaying ? 'Playing' : 'Paused';
+    }
+
+    const cardPlayBtn = activeCard.querySelector('.podcast-play-btn');
+    if (cardPlayBtn) {
+      cardPlayBtn.setAttribute('aria-label', this.podcastPlaying ? 'Pause' : 'Play');
+      cardPlayBtn.querySelector('.play-icon')?.classList.toggle('hidden', this.podcastPlaying);
+      cardPlayBtn.querySelector('.pause-icon')?.classList.toggle('hidden', !this.podcastPlaying);
+    }
+
+    const cardProgress = activeCard.querySelector('[data-card-progress]');
+    if (cardProgress) cardProgress.style.width = `${pct.toFixed(2)}%`;
+
+    const cardScrub = activeCard.querySelector('.podcast-card-scrub');
+    if (cardScrub) {
+      cardScrub.max = String(Math.max(1, Math.floor(duration || 100)));
+      cardScrub.value = String(Math.floor(current));
+    }
+
+    const cardElapsed = activeCard.querySelector('[data-card-elapsed]');
+    if (cardElapsed) cardElapsed.textContent = elapsedText;
+
+    const cardRemaining = activeCard.querySelector('[data-card-remaining]');
+    if (cardRemaining) cardRemaining.textContent = remainingText;
+
+    const cardSpeed = activeCard.querySelector('.podcast-card-speed');
+    if (cardSpeed && String(cardSpeed.value) !== String(this.podcastSpeed)) {
+      cardSpeed.value = String(this.podcastSpeed);
+    }
+
+    // Highlight active chapter row
+    const chapters = ep.chapters || [];
+    if (chapters.length > 0 && playerLib) {
+      const activeIdx = playerLib.getActiveChapterIndex(chapters, current);
+      activeCard.querySelectorAll('.podcast-chapter-row').forEach((row) => {
+        const isCurrent = Number(row.dataset.chapterIndex) === activeIdx;
+        row.classList.toggle('podcast-chapter-row--active', isCurrent);
+        if (isCurrent) {
+          row.setAttribute('aria-current', 'true');
+        } else {
+          row.removeAttribute('aria-current');
+        }
+      });
+    }
+  }
+
+  updateMediaSessionMetadata() {
+    if (!('mediaSession' in navigator) || typeof MediaMetadata !== 'function' || !this.currentPodcast) return;
+    try {
+      const ep = this.currentPodcast;
+      const artwork = [];
+      const safeArt = ep.artwork_url ? this.safeImageUrl(ep.artwork_url) : '';
+      if (safeArt) {
+        artwork.push({ src: safeArt, sizes: '512x512', type: 'image/png' });
+      } else {
+        artwork.push({ src: 'icons/icon512.png', sizes: '512x512', type: 'image/png' });
+      }
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: ep.title || 'Listen Later Episode',
+        artist: 'Stash Listen Later',
+        album: 'Stash Podcasts',
+        artwork,
+      });
+    } catch {
+      // Ignore MediaMetadata errors on unsupported browsers.
+    }
+  }
+
+  updateMediaSessionPlaybackState(state) {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = state;
+    } catch {
+      // Ignore unsupported property writes.
+    }
+  }
+
+  updateMediaSessionPositionState() {
+    if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setPositionState !== 'function') return;
+    const duration = this.getPodcastDuration();
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    const pos = this._pendingPodcastSeek !== null
+      ? this._pendingPodcastSeek
+      : (Number.isFinite(this.podcastAudio?.currentTime) ? this.podcastAudio.currentTime : 0);
+    const clampedPos = Math.min(duration, Math.max(0, pos));
+    try {
+      navigator.mediaSession.setPositionState({
+        duration,
+        playbackRate: this.podcastSpeed || 1,
+        position: clampedPos,
+      });
+    } catch {
+      // Ignore setPositionState errors on browsers with strict validation.
+    }
+  }
+
+  registerMediaSessionHandlers() {
+    if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setActionHandler !== 'function') return;
+    const handlers = {
+      play: () => {
+        if (!this.podcastPlaying) this.togglePodcastPlayback();
+      },
+      pause: () => {
+        this.pausePodcastPlayback();
+      },
+      seekbackward: (details) => {
+        const offset = details && Number.isFinite(details.seekOffset) ? details.seekOffset : 15;
+        this.seekPodcastBy(-offset);
+      },
+      seekforward: (details) => {
+        const offset = details && Number.isFinite(details.seekOffset) ? details.seekOffset : 30;
+        this.seekPodcastBy(offset);
+      },
+      seekto: (details) => {
+        if (details && Number.isFinite(details.seekTime)) {
+          this.seekPodcastTo(details.seekTime);
+          this.persistPodcastPosition(true);
+        }
+      },
+    };
+    for (const [action, handler] of Object.entries(handlers)) {
+      try {
+        navigator.mediaSession.setActionHandler(action, handler);
+      } catch {
+        // Some browsers do not support every action handler.
+      }
+    }
   }
 
   /**
@@ -2924,6 +3695,9 @@ class StashApp {
       this.audio.pause();
       this.isPlaying = false;
     } else {
+      // Pause active podcast playback so reading-pane TTS and podcast audio
+      // never overlap.
+      this.pausePodcastPlayback();
       this.audio.play();
       this.isPlaying = true;
       window.StashAnalytics?.capture('audio_played', { save_id: this.currentSave?.id });

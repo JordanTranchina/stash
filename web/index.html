@@ -351,6 +351,73 @@
         </div>
       </main>
 
+      <!-- Persistent Podcast Mini-Player (docked directly above .bottom-nav) -->
+      <div id="podcast-mini-player" class="podcast-mini-player hidden" role="region" aria-label="Podcast player">
+        <div class="mini-player-scrub-wrap">
+          <div class="mini-player-scrub-track" aria-hidden="true">
+            <div id="mini-player-progress" class="mini-player-scrub-fill"></div>
+          </div>
+          <input
+            type="range"
+            id="mini-player-scrub"
+            class="mini-player-scrub"
+            min="0"
+            max="100"
+            step="1"
+            value="0"
+            aria-label="Seek podcast"
+          >
+        </div>
+        <div class="mini-player-inner">
+          <div class="mini-player-info">
+            <img id="mini-player-artwork" class="mini-player-artwork hidden" src="" alt="">
+            <div id="mini-player-artwork-fallback" class="mini-player-artwork-fallback" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                <line x1="12" y1="19" x2="12" y2="23"></line>
+                <line x1="8" y1="23" x2="16" y2="23"></line>
+              </svg>
+            </div>
+            <div class="mini-player-text">
+              <div id="mini-player-title" class="mini-player-title"></div>
+              <div class="mini-player-time">
+                <span id="mini-player-elapsed">0:00</span>
+                <span aria-hidden="true"> / </span>
+                <span id="mini-player-remaining">-0:00</span>
+              </div>
+            </div>
+          </div>
+          <div class="mini-player-controls">
+            <button type="button" id="mini-player-back" class="mini-player-skip-btn" title="Skip back 15 seconds" aria-label="Skip back 15 seconds">-15s</button>
+            <button type="button" id="mini-player-play" class="mini-player-play-btn" title="Play" aria-label="Play">
+              <svg class="play-icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="6 3 20 12 6 21 6 3"></polygon>
+              </svg>
+              <svg class="pause-icon hidden" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="6" y="4" width="4" height="16"></rect>
+                <rect x="14" y="4" width="4" height="16"></rect>
+              </svg>
+            </button>
+            <button type="button" id="mini-player-forward" class="mini-player-skip-btn" title="Skip forward 30 seconds" aria-label="Skip forward 30 seconds">+30s</button>
+            <select id="mini-player-speed" class="mini-player-speed" title="Playback speed" aria-label="Playback speed">
+              <option value="0.75">0.75x</option>
+              <option value="1" selected>1x</option>
+              <option value="1.1">1.1x</option>
+              <option value="1.25">1.25x</option>
+              <option value="1.5">1.5x</option>
+              <option value="2">2x</option>
+            </select>
+            <button type="button" id="mini-player-dismiss" class="mini-player-dismiss-btn" title="Dismiss player" aria-label="Dismiss player">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
       <!-- Bottom Tab Bar. Each icon ships an outline and a filled variant
            (see .bottom-nav-icon in styles.css) - only one shows at a time,
            swapped by whether the tab is .active. -->
@@ -886,6 +953,7 @@
   <script src="db.js"></script>
   <script src="save-lib.js"></script>
   <script src="offline-lib.js"></script>
+  <script src="podcast-player-lib.js"></script>
   <script src="import-lib.js"></script>
   <script src="bug-report.js"></script>
   <script src="app.js"></script>
