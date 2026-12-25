@@ -2578,8 +2578,8 @@ select {
 /* PWA Styles */
 .toast {
   position: fixed;
-  /* Sit above the bottom tab bar, and above the install banner when it shows */
-  bottom: calc(var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px))) + var(--install-banner-height, 0px) + 12px);
+  /* Sit above the bottom tab bar, mini-player, and install banner when they show */
+  bottom: calc(var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px))) + var(--mini-player-height, 0px) + var(--install-banner-height, 0px) + 12px);
   /* Centered horizontally via logical properties instead of left: 50% +
      transform: translateX(-50%) — leaves transform free for the hide/show
      slide below instead of the two having to compose in one declaration. */
@@ -2660,7 +2660,7 @@ select {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px)));
+  bottom: calc(var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px))) + var(--mini-player-height, 0px));
   z-index: 90;
   display: flex;
   align-items: center;
@@ -2778,43 +2778,88 @@ select {
   background: var(--bg-secondary);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 20px;
+  padding: 16px;
+  transition: border-color 0.15s;
+}
+
+.podcast-episode--active {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
 }
 
 .podcast-episode-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
+}
+
+.podcast-episode-header--inactive {
+  align-items: center;
 }
 
 .podcast-episode-artwork {
   width: 56px;
   height: 56px;
-  border-radius: var(--radius-sm, 6px);
+  border-radius: var(--radius);
   object-fit: cover;
   flex-shrink: 0;
+  border: 1px solid var(--border);
 }
 
-.podcast-episode-header-text {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+.podcast-episode-header-body {
   flex: 1;
   min-width: 0;
+}
+
+.podcast-episode-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.podcast-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 16%, var(--bg));
+  color: var(--primary);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.podcast-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
+.podcast-status-pill.is-playing .podcast-status-dot {
+  animation: podcast-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes podcast-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.85); }
 }
 
 .podcast-episode-title {
   font-size: var(--text-lg);
   font-weight: 600;
   color: var(--text);
+  line-height: 1.35;
 }
 
 .podcast-episode-meta {
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   color: var(--text-muted);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .podcast-episode-desc {
@@ -2823,15 +2868,506 @@ select {
   color: var(--text-secondary);
 }
 
-.podcast-audio {
+.podcast-resume-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+
+.podcast-resume-btn svg {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.podcast-resume-btn:hover {
+  background: var(--bg-tertiary);
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+}
+
+.podcast-resume-bar {
+  margin-top: 12px;
   width: 100%;
-  margin-top: 16px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 16%, var(--bg));
+  overflow: hidden;
+}
+
+.podcast-resume-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary-dark);
+}
+
+/* Inline player controls inside the active episode card */
+.podcast-card-player {
+  margin-top: 14px;
+}
+
+.podcast-card-scrub-wrap {
+  position: relative;
+  height: 18px;
+  display: flex;
+  align-items: center;
+}
+
+.podcast-card-scrub-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 18%, var(--bg));
+  overflow: hidden;
+}
+
+.podcast-card-scrub-fill {
+  height: 100%;
+  background: var(--primary-dark);
+  border-radius: 999px;
+}
+
+.podcast-card-scrub {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.podcast-card-scrub-wrap:focus-within .podcast-card-scrub-track {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.podcast-card-times {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+
+.podcast-card-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.podcast-card-skip-btn {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.podcast-card-skip-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text);
+}
+
+.podcast-play-btn--circle {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: none;
+  background: var(--primary-dark);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: opacity 0.15s, transform 0.15s;
+}
+
+.podcast-play-btn--circle:hover {
+  opacity: 0.92;
+}
+
+.podcast-play-btn--circle:active {
+  transform: scale(0.95);
+}
+
+.podcast-card-speed {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--primary);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  text-align: center;
+}
+
+.podcast-card-speed:hover {
+  background: color-mix(in srgb, var(--primary) 12%, var(--bg));
+}
+
+/* Collapsible Chapters */
+.podcast-chapters {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.podcast-chapters-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 0;
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.podcast-chapters-toggle:hover {
+  color: var(--text);
+}
+
+.podcast-chapters-chevron {
+  transition: transform 0.15s ease;
+  color: var(--text-muted);
+}
+
+.podcast-chapters-toggle[aria-expanded="true"] .podcast-chapters-chevron {
+  transform: rotate(180deg);
+}
+
+.podcast-chapters-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.podcast-chapters-list.hidden {
+  display: none;
+}
+
+.podcast-chapter-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.podcast-chapter-row:hover {
+  background: var(--bg-tertiary);
+}
+
+.podcast-chapter-time {
+  width: 44px;
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.podcast-chapter-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.podcast-chapter-row--active {
+  background: color-mix(in srgb, var(--primary) 16%, var(--bg));
+}
+
+.podcast-chapter-row--active:hover {
+  background: color-mix(in srgb, var(--primary) 22%, var(--bg));
+}
+
+.podcast-chapter-row--active .podcast-chapter-time {
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.podcast-chapter-row--active .podcast-chapter-title {
+  color: var(--primary);
+  font-weight: 600;
 }
 
 .podcast-episode-pending {
-  margin-top: 16px;
+  margin-top: 12px;
   font-size: var(--text-sm);
   color: var(--text-muted);
+}
+
+/* ==========================================================================
+   Persistent Podcast Mini-Player (docked directly above .bottom-nav)
+   ========================================================================== */
+
+.podcast-mini-player {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px)));
+  z-index: 91;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.06);
+}
+
+.podcast-mini-player.hidden {
+  display: none;
+}
+
+.mini-player-scrub-wrap {
+  position: relative;
+  height: 12px;
+  margin-top: -5px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.mini-player-scrub-track {
+  width: 100%;
+  height: 3px;
+  background: color-mix(in srgb, var(--primary) 18%, var(--bg));
+  overflow: hidden;
+}
+
+.mini-player-scrub-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--primary-dark);
+}
+
+.mini-player-scrub {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.mini-player-scrub-wrap:focus-within .mini-player-scrub-track {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.mini-player-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 4px calc(10px + env(safe-area-inset-right, 0px)) 8px calc(12px + env(safe-area-inset-left, 0px));
+}
+
+.mini-player-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.mini-player-artwork {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius);
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+
+.mini-player-artwork.hidden {
+  display: none;
+}
+
+.mini-player-artwork-fallback {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--primary) 14%, var(--bg));
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.mini-player-artwork-fallback.hidden {
+  display: none;
+}
+
+.mini-player-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.mini-player-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
+.mini-player-time {
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.mini-player-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mini-player-skip-btn {
+  padding: 5px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.mini-player-skip-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text);
+}
+
+.mini-player-play-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: none;
+  background: var(--primary-dark);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.15s, transform 0.15s;
+}
+
+.mini-player-play-btn:hover {
+  opacity: 0.92;
+}
+
+.mini-player-play-btn:active {
+  transform: scale(0.95);
+}
+
+.mini-player-speed {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 5px 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--primary);
+  font-size: var(--text-2xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  text-align: center;
+}
+
+.mini-player-speed:hover {
+  background: color-mix(in srgb, var(--primary) 14%, var(--bg));
+}
+
+.mini-player-dismiss-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.mini-player-dismiss-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text);
+}
+
+@media (max-width: 420px) {
+  .mini-player-inner {
+    gap: 6px;
+    padding: 4px calc(8px + env(safe-area-inset-right, 0px)) 8px calc(10px + env(safe-area-inset-left, 0px));
+  }
+
+  .mini-player-artwork,
+  .mini-player-artwork-fallback {
+    width: 36px;
+    height: 36px;
+  }
+
+  .mini-player-controls {
+    gap: 2px;
+  }
+
+  .mini-player-skip-btn {
+    padding: 4px 4px;
+  }
+
+  .mini-player-speed {
+    padding: 4px 4px;
+  }
 }
 
 .podcasts-empty {
@@ -2849,10 +3385,11 @@ select {
    Bottom Tab Bar Layout
    ========================================================================== */
 
-/* Leave room so the fixed bottom bar (and the install banner, when it
-   shows) never covers the last row of content */
+/* Leave room so the fixed bottom bar (and the mini-player / install banner,
+   when they show) never covers the last row of content */
 .content {
-  padding-bottom: calc(var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px))) + var(--install-banner-height, 0px) + 12px);
+  padding-bottom: calc(var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px))) + var(--mini-player-height, 0px) + var(--install-banner-height, 0px) + 12px);
+  scroll-padding-bottom: calc(var(--bottom-nav-height, calc(72px + env(safe-area-inset-bottom, 0px))) + var(--mini-player-height, 0px) + var(--install-banner-height, 0px) + 16px);
 }
 
 /* Bottom navigation bar */

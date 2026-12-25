@@ -363,3 +363,312 @@ describe('Search without a session (STASH-N)', () => {
     expect(errors.filter((m) => m.includes("reading 'id'"))).toEqual([]);
   });
 });
+
+describe('Stash Web App — Persistent Podcast Mini-Player, Resume & Chapters', () => {
+  const MOCK_EPISODES = [
+    {
+      id: 'ep-1',
+      title: 'Morning Briefing: AI Agents & Web Performance',
+      description: 'Today we cover local-first apps and CSS container queries.',
+      audio_url: 'https://cdn.example.com/ep1.mp3',
+      duration_seconds: 860,
+      created_at: '2026-12-11T08:00:00Z',
+      artwork_url: '',
+      chapters: [
+        { startTime: 0, title: 'Intro' },
+        { startTime: 105, title: 'Scaling Local-First Apps' },
+        { startTime: 390, title: 'Why CSS Container Queries Win' },
+        { startTime: 615, title: 'Closing Notes' },
+      ],
+    },
+    {
+      id: 'ep-2',
+      title: 'Weekly Tech Roundup',
+      description: '',
+      audio_url: 'https://cdn.example.com/ep2.mp3',
+      duration_seconds: 665,
+      created_at: '2026-12-09T08:00:00Z',
+      artwork_url: '',
+      chapters: [
+        { startTime: 0, title: 'Opening' },
+        { startTime: 240, title: 'Browser Engines' },
+      ],
+    },
+  ];
+
+  async function setupPodcastSession(initialStorage = {}) {
+    await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+    await page.goto(INDEX_URL, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    await page.waitForFunction(() => window.stashApp && window.stashApp.authBootstrapped);
+
+    await page.evaluate((episodes, storageSeed) => {
+      localStorage.removeItem('stash-podcast-positions');
+      localStorage.removeItem('stash-podcast-speed');
+      localStorage.removeItem('stash-podcast-last-episode');
+      for (const [k, v] of Object.entries(storageSeed)) {
+        localStorage.setItem(k, v);
+      }
+
+      // Deterministic Audio stub so play/pause/seek/duration/events work offline
+      class FakeAudio extends EventTarget {
+        constructor(src = '') {
+          super();
+          this._src = src;
+          this.currentTime = 0;
+          this.duration = 860;
+          this.playbackRate = 1;
+          this.paused = true;
+          this.readyState = 4;
+          this.preload = 'metadata';
+        }
+        get src() { return this._src; }
+        set src(val) {
+          this._src = val;
+          const match = episodes.find((e) => e.audio_url === val);
+          this.duration = match ? match.duration_seconds : 600;
+          this.currentTime = 0;
+          this.readyState = 4;
+          queueMicrotask(() => this.dispatchEvent(new Event('loadedmetadata')));
+        }
+        removeAttribute(attr) { if (attr === 'src') this._src = ''; }
+        load() {}
+        play() {
+          this.paused = false;
+          this.dispatchEvent(new Event('play'));
+          return Promise.resolve();
+        }
+        pause() {
+          this.paused = true;
+          this.dispatchEvent(new Event('pause'));
+        }
+      }
+      window.Audio = FakeAudio;
+
+      // Track Media Session calls
+      window.__mediaSessionCalls = { actions: {}, metadata: null };
+      try {
+        Object.defineProperty(navigator, 'mediaSession', {
+          configurable: true,
+          value: {
+            set metadata(v) { window.__mediaSessionCalls.metadata = v; },
+            get metadata() { return window.__mediaSessionCalls.metadata; },
+            playbackState: 'none',
+            setActionHandler: (action, fn) => { window.__mediaSessionCalls.actions[action] = fn; },
+            setPositionState: (state) => { window.__mediaSessionCalls.positionState = state; },
+          },
+        });
+      } catch {}
+
+      document.getElementById('auth-screen').classList.add('hidden');
+      document.getElementById('main-screen').classList.remove('hidden');
+
+      const app = window.stashApp;
+      app.user = { id: 'user-1', email: 'test@example.com' };
+      app.podcastAudio = null;
+      app.currentPodcast = null;
+      app.podcastPlaying = false;
+      app.podcastSpeed = window.StashPodcastPlayer.getPreferredSpeed();
+
+      app.supabase.from = (table) => {
+        if (table === 'podcast_episodes') {
+          return {
+            select: (cols) => {
+              window.__lastPodcastSelect = cols;
+              return {
+                order: async () => ({ data: episodes, error: null }),
+              };
+            },
+          };
+        }
+        if (table === 'podcast_feeds') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: async () => ({ data: { token: 'tok-1', subscribed: true }, error: null }),
+              }),
+            }),
+          };
+        }
+        // saves table for All Saves / Archived view switching
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                order: () => ({
+                  range: async () => ({ data: [], error: null }),
+                }),
+              }),
+              order: () => ({
+                range: async () => ({ data: [], error: null }),
+              }),
+            }),
+          }),
+        };
+      };
+    }, MOCK_EPISODES, initialStorage);
+  }
+
+  afterAll(async () => {
+    await page.setViewport({ width: 800, height: 600, isMobile: false, hasTouch: false });
+  });
+
+  test('selects chapters, renders Resume button + progress bar, and plays continuously across tab switches', async () => {
+    await setupPodcastSession({
+      'stash-podcast-positions': JSON.stringify({ 'ep-2': 252 }),
+    });
+
+    await page.evaluate(() => window.stashApp.setView('podcasts'));
+    await page.waitForSelector('.podcast-episode');
+
+    // Verifies chapters column is included in the query
+    const selectedCols = await page.evaluate(() => window.__lastPodcastSelect);
+    expect(selectedCols).toContain('chapters');
+
+    // Episode 2 shows Resume 4:12 and a progress bar
+    const ep2BtnText = await page.$eval(
+      '.podcast-episode[data-episode-id="ep-2"] .podcast-resume-btn',
+      (el) => el.textContent.trim()
+    );
+    expect(ep2BtnText).toContain('Resume 4:12');
+    const hasResumeBar = await page.$('.podcast-episode[data-episode-id="ep-2"] .podcast-resume-bar');
+    expect(hasResumeBar).not.toBeNull();
+
+    // Start playing Episode 1
+    await page.click('.podcast-episode[data-episode-id="ep-1"] .podcast-play-btn');
+    await page.waitForFunction(() => !document.getElementById('podcast-mini-player').classList.contains('hidden'));
+
+    // Mini-player docks directly above .bottom-nav without overlapping it
+    const layout = await page.evaluate(() => {
+      const mini = document.getElementById('podcast-mini-player').getBoundingClientRect();
+      const nav = document.querySelector('.bottom-nav').getBoundingClientRect();
+      const miniHeightVar = document.documentElement.style.getPropertyValue('--mini-player-height');
+      return {
+        miniBottom: Math.round(mini.bottom),
+        navTop: Math.round(nav.top),
+        miniHeight: mini.height,
+        miniHeightVar,
+        title: document.getElementById('mini-player-title').textContent,
+      };
+    });
+    expect(layout.title).toBe('Morning Briefing: AI Agents & Web Performance');
+    expect(layout.miniBottom).toBeLessThanOrEqual(layout.navTop + 1);
+    expect(parseInt(layout.miniHeightVar, 10)).toBeGreaterThan(0);
+
+    // Advance playback and switch across All Saves, Archived, and Settings
+    await page.evaluate(() => {
+      window.stashApp.podcastAudio.currentTime = 120;
+      window.stashApp.__audioRefBeforeSwitch = window.stashApp.podcastAudio;
+    });
+
+    for (const view of ['all', 'archived', 'settings']) {
+      await page.click(`.bottom-nav-item[data-view="${view}"]`);
+      await new Promise((r) => setTimeout(r, 80));
+      const state = await page.evaluate(() => ({
+        playing: window.stashApp.podcastPlaying,
+        sameAudio: window.stashApp.podcastAudio === window.stashApp.__audioRefBeforeSwitch,
+        currentTime: window.stashApp.podcastAudio.currentTime,
+        miniHidden: document.getElementById('podcast-mini-player').classList.contains('hidden'),
+      }));
+      expect(state.playing).toBe(true);
+      expect(state.sameAudio).toBe(true);
+      expect(state.currentTime).toBe(120);
+      expect(state.miniHidden).toBe(false);
+    }
+  });
+
+  test('chapter rows seek playback and highlight the active chapter, and speed/skip/dismiss work', async () => {
+    await setupPodcastSession();
+    await page.evaluate(() => window.stashApp.setView('podcasts'));
+    await page.waitForSelector('.podcast-episode');
+
+    // Start Episode 1
+    await page.click('.podcast-episode[data-episode-id="ep-1"] .podcast-play-btn');
+    await page.waitForSelector('.podcast-episode--active .podcast-chapter-row');
+
+    // Click chapter "Scaling Local-First Apps" (startTime: 105)
+    await page.$eval(
+      '.podcast-episode--active .podcast-chapter-row[data-chapter-index="1"]',
+      (el) => el.scrollIntoView({ block: 'center' })
+    );
+    await page.click('.podcast-episode--active .podcast-chapter-row[data-chapter-index="1"]');
+    const afterChapter = await page.evaluate(() => ({
+      currentTime: window.stashApp.podcastAudio.currentTime,
+      activeIdx: document.querySelector('.podcast-episode--active .podcast-chapter-row--active')?.dataset.chapterIndex,
+    }));
+    expect(afterChapter.currentTime).toBe(105);
+    expect(afterChapter.activeIdx).toBe('1');
+
+    // +30s and -15s controls
+    await page.click('#mini-player-forward');
+    expect(await page.evaluate(() => window.stashApp.podcastAudio.currentTime)).toBe(135);
+    await page.click('#mini-player-back');
+    expect(await page.evaluate(() => window.stashApp.podcastAudio.currentTime)).toBe(120);
+
+    // Speed control persists to localStorage and updates playbackRate
+    await page.select('#mini-player-speed', '1.5');
+    const speedState = await page.evaluate(() => ({
+      rate: window.stashApp.podcastAudio.playbackRate,
+      stored: localStorage.getItem('stash-podcast-speed'),
+      cardVal: document.querySelector('.podcast-episode--active .podcast-card-speed')?.value,
+    }));
+    expect(speedState.rate).toBe(1.5);
+    expect(speedState.stored).toBe('1.5');
+    expect(speedState.cardVal).toBe('1.5');
+
+    // Media Session handlers registered
+    const msHandlers = await page.evaluate(() => Object.keys(window.__mediaSessionCalls.actions));
+    expect(msHandlers).toEqual(expect.arrayContaining(['play', 'pause', 'seekbackward', 'seekforward', 'seekto']));
+
+    // Dismiss hides mini-player and pauses playback
+    await page.click('#mini-player-dismiss');
+    const afterDismiss = await page.evaluate(() => ({
+      hidden: document.getElementById('podcast-mini-player').classList.contains('hidden'),
+      playing: window.stashApp.podcastPlaying,
+      savedPos: window.StashPodcastPlayer.getEpisodePosition(undefined, 'ep-1'),
+    }));
+    expect(afterDismiss.hidden).toBe(true);
+    expect(afterDismiss.playing).toBe(false);
+    expect(afterDismiss.savedPos).toBe(120);
+  });
+
+  test('restores last episode position & speed on reload and pauses podcast when reading-pane TTS starts', async () => {
+    await setupPodcastSession({
+      'stash-podcast-speed': '1.25',
+      'stash-podcast-positions': JSON.stringify({ 'ep-1': 222 }),
+      'stash-podcast-last-episode': JSON.stringify(MOCK_EPISODES[0]),
+    });
+
+    await page.evaluate(() => window.stashApp.restoreLastPodcast());
+    await new Promise((r) => setTimeout(r, 50));
+
+    const restored = await page.evaluate(() => ({
+      hidden: document.getElementById('podcast-mini-player').classList.contains('hidden'),
+      speed: window.stashApp.podcastAudio.playbackRate,
+      currentTime: window.stashApp.podcastAudio.currentTime,
+      elapsed: document.getElementById('mini-player-elapsed').textContent,
+    }));
+    expect(restored.hidden).toBe(false);
+    expect(restored.speed).toBe(1.25);
+    expect(restored.currentTime).toBe(222);
+    expect(restored.elapsed).toBe('3:42');
+
+    // Start podcast playback, then start reading-pane TTS -> podcast must pause
+    await page.click('#mini-player-play');
+    expect(await page.evaluate(() => window.stashApp.podcastPlaying)).toBe(true);
+
+    await page.evaluate(() => {
+      window.stashApp.audio = new window.Audio('https://cdn.example.com/tts.mp3');
+      window.stashApp.isPlaying = false;
+      window.stashApp.toggleAudioPlayback();
+    });
+
+    const afterTts = await page.evaluate(() => ({
+      ttsPlaying: window.stashApp.isPlaying,
+      podcastPlaying: window.stashApp.podcastPlaying,
+      podcastPaused: window.stashApp.podcastAudio.paused,
+    }));
+    expect(afterTts.ttsPlaying).toBe(true);
+    expect(afterTts.podcastPlaying).toBe(false);
+    expect(afterTts.podcastPaused).toBe(true);
+  });
+});
