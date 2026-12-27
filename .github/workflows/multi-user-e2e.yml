@@ -68,6 +68,13 @@ jobs:
         run: |
           set -e
           psql "${{ steps.stack.outputs.db_url }}" -v ON_ERROR_STOP=1 -q -f supabase/schema.sql
+          # Production's `audio` bucket was made by hand with these open rules.
+          # Recreate them so the migration that closes them is really tested.
+          psql "${{ steps.stack.outputs.db_url }}" -v ON_ERROR_STOP=1 -q <<'SQL'
+          INSERT INTO storage.buckets (id, name, public) VALUES ('audio', 'audio', true);
+          CREATE POLICY "Allow all access to audio bucket" ON storage.objects
+            FOR ALL USING (bucket_id = 'audio') WITH CHECK (bucket_id = 'audio');
+          SQL
           mv /tmp/migrations supabase/migrations
           for f in supabase/migrations/*.sql; do
             echo "Applying $f"
