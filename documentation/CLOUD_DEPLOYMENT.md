@@ -144,7 +144,8 @@ Apply `supabase/migrations/20260906_podcast_generation_requests.sql`
 Starts `article-audio.yml` for one save. It uses the same `GITHUB_TOKEN` /
 `GITHUB_REPO` secrets as `request-podcast`, and the workflow uses the same
 repository secrets as the podcast, so there is nothing new to set. The MP3 goes
-into the `audio` Storage bucket.
+into the private `audio` Storage bucket, which only the owner of the article can
+read (`supabase/migrations/20261227000000_audio_bucket_owner_only.sql`).
 
 ## 4. Summary of Key Locations
 

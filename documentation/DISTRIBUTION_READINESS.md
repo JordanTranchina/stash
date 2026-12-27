@@ -247,7 +247,7 @@ uploading the built zips through each dashboard.
    DELETE policy that table was also missing.
 3. **Storage is at ~39% of the free tier with one user.** 316 MB in `audio` (124
    TTS files) and 70 MB in `podcasts` (63 episodes), and nothing ever expires.
-   Both buckets are public. With five friends this becomes the first bill.
+   The `podcasts` bucket is public; `audio` is private. With five friends this becomes the first bill.
    **Open — planned as part of Phase 2** (see below), but scope it honestly: the
    Phase 2 retention job only reclaims the `podcasts` bucket (70 MB of the 386
    MB total). The `audio` bucket — 316 MB of per-save TTS files written by

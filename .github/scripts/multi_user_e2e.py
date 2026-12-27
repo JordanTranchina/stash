@@ -6,7 +6,7 @@ Run only against an ephemeral local Supabase stack (see
 start` and tears it down when the job ends) — never against production.
 This creates real auth users, real saves, and real podcast_episodes rows.
 
-Exercises the two guarantees the auth lockdown and per-user podcast feed
+Exercises the guarantees the auth lockdown and per-user podcast feed
 migrations exist to provide:
 
   1. Article storage (saves RLS): one signed-in user can never list,
@@ -18,6 +18,8 @@ migrations exist to provide:
      on the sign-up allowlist and no more, the row records who invited
      whom, the invited friend can then sign up, and nobody can go around
      the functions to write allowed_emails directly.
+  4. Article audio (the `audio` storage bucket): only the owner of a save
+     can list, sign, or play its MP3, and no user can write or delete one.
 
 Prints PASS/FAIL for every check and exits non-zero if any failed, so a
 broken policy or a broken podcast-rss deploy turns the CI job red.
@@ -36,6 +38,7 @@ SERVICE_ROLE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
 REST_URL = f"{SUPABASE_URL}/rest/v1"
 AUTH_URL = f"{SUPABASE_URL}/auth/v1"
 FUNCTIONS_URL = f"{SUPABASE_URL}/functions/v1"
+STORAGE_URL = f"{SUPABASE_URL}/storage/v1"
 
 TIMEOUT = 30
 
@@ -193,6 +196,68 @@ def test_article_storage_isolation(user_a_id, token_a, token_b):
 
     # A can still read their own save throughout.
     check(resp.status_code == 200 and len(resp.json()) == 1, "user A still sees their own save")
+
+
+def test_article_audio_isolation(user_a_id, token_a, token_b):
+    print("\n--- Article audio isolation (audio bucket) ---")
+
+    resp = requests.post(
+        f"{REST_URL}/saves",
+        headers={**user_headers(token_a), "Prefer": "return=representation"},
+        json={"user_id": user_a_id, "url": "https://example.com/audio", "title": "Article with audio"},
+        timeout=TIMEOUT,
+    )
+    if resp.status_code != 201:
+        sys.exit(f"FATAL: could not create the audio save: {resp.status_code} {resp.text}")
+    filename = f"{resp.json()[0]['id']}.mp3"
+    audio = b"original audio"
+
+    def upload(headers, name, body):
+        return requests.post(
+            f"{STORAGE_URL}/object/audio/{name}",
+            headers={**headers, "Content-Type": "audio/mpeg", "x-upsert": "true"},
+            data=body, timeout=TIMEOUT,
+        )
+
+    def list_files(headers):
+        resp = requests.post(
+            f"{STORAGE_URL}/object/list/audio", headers=headers,
+            json={"prefix": "", "limit": 100}, timeout=TIMEOUT,
+        )
+        return [f["name"] for f in resp.json()] if resp.status_code == 200 else []
+
+    def sign(headers):
+        """Same call as createSignedUrl in web/app.js."""
+        resp = requests.post(
+            f"{STORAGE_URL}/object/sign/audio/{filename}", headers=headers,
+            json={"expiresIn": 3600}, timeout=TIMEOUT,
+        )
+        return resp.json().get("signedURL") if resp.status_code == 200 else None
+
+    # Same call as upload_audio in podcast/article_audio.py.
+    check(upload(service_headers(), filename, audio).status_code == 200, "the audio workflow can upload a file")
+
+    signed = sign(user_headers(token_a))
+    played = requests.get(f"{STORAGE_URL}{signed}", timeout=TIMEOUT) if signed else None
+    check(played is not None and played.content == audio, "user A can play their own article audio")
+    check(list_files(user_headers(token_a)) == [filename], "user A can list their own article audio")
+
+    resp = requests.get(f"{STORAGE_URL}/object/public/audio/{filename}", timeout=TIMEOUT)
+    check(resp.status_code != 200, "the public link to a file does not work")
+
+    others = {"user B": user_headers(token_b), "a visitor who is not signed in": user_headers(ANON_KEY)}
+    for who, headers in others.items():
+        check(list_files(headers) == [], f"{who} cannot list article audio")
+        check(sign(headers) is None, f"{who} cannot get a link to user A's audio")
+
+    # Users can't write even their own files: only the workflow does.
+    for who, headers in {"user A": user_headers(token_a), **others}.items():
+        check(upload(headers, filename, b"replaced").status_code != 200, f"{who} cannot replace a file")
+        check(upload(headers, f"{uuid.uuid4()}.mp3", b"new").status_code != 200, f"{who} cannot add a file")
+        requests.delete(f"{STORAGE_URL}/object/audio/{filename}", headers=headers, timeout=TIMEOUT)
+
+    resp = requests.get(f"{STORAGE_URL}/object/audio/{filename}", headers=service_headers(), timeout=TIMEOUT)
+    check(resp.status_code == 200 and resp.content == audio, "the file is unchanged after every attempt")
 
 
 def test_podcast_feed_isolation(user_a_id, user_b_id, token_a, token_b):
@@ -381,6 +446,7 @@ def main():
     token_b = sign_in(email_b, password)
 
     test_article_storage_isolation(user_a_id, token_a, token_b)
+    test_article_audio_isolation(user_a_id, token_a, token_b)
     test_podcast_feed_isolation(user_a_id, user_b_id, token_a, token_b)
     test_friend_invites(user_a_id, token_a, token_b, suffix, password)
 
