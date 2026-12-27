@@ -1,20 +1,27 @@
-// Lightweight in-memory log capture for the "Report a bug" flow.
+// Canonical log capture for the "Report a bug" flow across the web app and
+// both browser extensions (synced into extension/logbuffer.js and
+// extension-firefox/logbuffer.js via `npm run sync:firefox-extension`).
 //
 // Wraps console.log/info/warn/error into a capped ring buffer and remembers the
 // most recent uncaught error, so a bug report can ship "what just happened"
-// without any always-on logging pipeline. Nothing is sent anywhere from here —
-// bug-report.js reads getLogs()/getLastError()/getEnv() when the user submits.
+// without any always-on logging pipeline. When chrome.storage.local is
+// available (browser extensions), the buffer is also hydrated from and
+// persisted to `stash_logs` so it survives MV3 service worker restarts.
+// Nothing is sent anywhere from here — bug-report.js (web) and background.js
+// (extension) read getLogs()/getLastError()/getEnv()/snapshot() on demand.
 //
-// Load this FIRST (before app.js) in index.html / save.html so it captures the
-// earliest console output. Runs alongside sentry-init.js — it does not replace
-// Sentry's automatic capture.
+// Load this FIRST (before app.js / background.js) so it captures the earliest
+// console output. Runs alongside sentry-init.js / sentry-lite.js — it does not
+// replace Sentry's automatic capture.
 //
 // Exposed on `self` (page context: self === window) to match analytics.js/db.js.
 (function (root) {
+  var STORAGE_KEY = "stash_logs";
   var MAX_LOGS = 200;
   var MAX_MSG = 2000;
   var logs = [];
   var lastError = null;
+  var hydrated = false;
 
   // Redact obvious secrets so a pasted issue can't leak a live token. Covers
   // "Bearer <jwt>", apikey/access_token/refresh_token assignments, and the
@@ -44,6 +51,55 @@
     }
   }
 
+  function hasStorage() {
+    return (
+      typeof chrome !== "undefined" &&
+      !!(
+        chrome &&
+        chrome.storage &&
+        chrome.storage.local &&
+        typeof chrome.storage.local.get === "function" &&
+        typeof chrome.storage.local.set === "function"
+      )
+    );
+  }
+
+  function persist() {
+    if (!hasStorage()) return;
+    try {
+      var payload = {};
+      payload[STORAGE_KEY] = { logs: logs.slice(-MAX_LOGS), lastError: lastError };
+      var res = chrome.storage.local.set(payload);
+      if (res && typeof res.catch === "function") res.catch(function () {});
+    } catch (e) {
+      /* storage full / unavailable — keep going */
+    }
+  }
+
+  function hydrate(cb) {
+    if (hydrated || !hasStorage()) {
+      cb && cb();
+      return;
+    }
+    try {
+      chrome.storage.local.get([STORAGE_KEY], function (res) {
+        if (!hydrated) {
+          var stored = res && res[STORAGE_KEY];
+          if (stored && Array.isArray(stored.logs)) {
+            logs = stored.logs.concat(logs).slice(-MAX_LOGS);
+            if (!lastError && stored.lastError) lastError = stored.lastError;
+          }
+          hydrated = true;
+        }
+        cb && cb();
+      });
+    } catch (e) {
+      hydrated = true;
+      cb && cb();
+    }
+  }
+  hydrate();
+
   function record(level, args) {
     var msg = redact(Array.prototype.map.call(args, stringifyArg).join(" "));
     if (msg.length > MAX_MSG) msg = msg.slice(0, MAX_MSG) + "…";
@@ -65,6 +121,8 @@
       }
       noteError(msg, errArg ? errArg.stack || "" : "", "console.error");
     }
+
+    persist();
   }
 
   ["log", "info", "warn", "error"].forEach(function (level) {
@@ -86,6 +144,7 @@
       source: sourceHint || "",
       t: new Date().toISOString(),
     };
+    persist();
   }
 
   if (typeof root.addEventListener === "function") {
@@ -165,6 +224,15 @@
         language: (root.navigator && root.navigator.language) || "",
         screen: root.screen ? root.screen.width + "x" + root.screen.height : "",
       };
+    },
+    // Resolves to { logs, lastError } including anything persisted from a prior
+    // worker lifetime. Extension background.js uses this when building a report.
+    snapshot: function () {
+      return new Promise(function (resolve) {
+        hydrate(function () {
+          resolve({ logs: logs.slice(), lastError: lastError });
+        });
+      });
     },
   };
 })(typeof self !== "undefined" ? self : this);

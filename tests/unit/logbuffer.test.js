@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-function loadStashLog() {
+function loadStashLog(options = {}) {
   const code = fs.readFileSync(
     path.join(__dirname, '..', '..', 'web', 'logbuffer.js'),
     'utf8'
@@ -30,6 +30,9 @@ function loadStashLog() {
     },
     console,
   };
+  if ('chrome' in options) {
+    sandbox.chrome = options.chrome;
+  }
   vm.createContext(sandbox);
   vm.runInContext(code, sandbox);
   return { StashLog: sandbox.self.StashLog, sandbox, passthrough: calls };
@@ -165,5 +168,97 @@ describe('StashLog.parseUserAgent', () => {
     expect(parsed.os).toBe('Android 14');
     expect(parsed.device).toBe('Pixel 8');
     expect(parsed.browser).toBe('Chrome 125');
+  });
+});
+
+describe('StashLog chrome.storage.local integration', () => {
+  test('skips storage cleanly when window.chrome exists without chrome.storage.local (Chrome web page)', async () => {
+    const { StashLog, sandbox } = loadStashLog({ chrome: { runtime: {} } });
+    sandbox.console.log('web page log');
+    const snap = await StashLog.snapshot();
+    expect(snap.logs.map((l) => l.msg)).toEqual(['web page log']);
+    expect(snap.lastError).toBeNull();
+  });
+
+  test('hydrates prior logs and lastError from chrome.storage.local and merges new logs', async () => {
+    const stored = {
+      stash_logs: {
+        logs: [{ t: '2026-01-01T00:00:00.000Z', level: 'info', msg: 'prior worker log' }],
+        lastError: { message: 'prior error', stack: '', source: 'bg', t: '2026-01-01T00:00:00.000Z' },
+      },
+    };
+    const setCalls = [];
+    const chrome = {
+      storage: {
+        local: {
+          get: (_keys, cb) => setImmediate(() => cb(stored)),
+          set: (payload) => { setCalls.push(payload); },
+        },
+      },
+    };
+
+    const { StashLog, sandbox } = loadStashLog({ chrome });
+    // Log before async hydration completes to verify ordering (stored before new).
+    sandbox.console.log('new worker log');
+
+    const snap = await StashLog.snapshot();
+    expect(snap.logs.map((l) => l.msg)).toEqual(['prior worker log', 'new worker log']);
+    expect(snap.lastError).toEqual(stored.stash_logs.lastError);
+    expect(setCalls.length).toBeGreaterThanOrEqual(1);
+    expect(setCalls[setCalls.length - 1].stash_logs.logs.map((l) => l.msg)).toContain('new worker log');
+  });
+
+  test('persists logs and lastError to chrome.storage.local on console calls and noteError', async () => {
+    const store = {};
+    const chrome = {
+      storage: {
+        local: {
+          get: (keys, cb) => cb({ stash_logs: store.stash_logs }),
+          set: (payload) => Object.assign(store, payload),
+        },
+      },
+    };
+
+    const { StashLog, sandbox } = loadStashLog({ chrome });
+    sandbox.console.info('saved page');
+    StashLog.noteError('sync failed', 'at bg.js:10', 'save');
+
+    expect(store.stash_logs.logs.map((l) => l.msg)).toEqual(['saved page']);
+    expect(store.stash_logs.lastError).toMatchObject({
+      message: 'sync failed',
+      stack: 'at bg.js:10',
+      source: 'save',
+    });
+
+    const snap = await StashLog.snapshot();
+    expect(snap.logs.map((l) => l.msg)).toEqual(['saved page']);
+    expect(snap.lastError.message).toBe('sync failed');
+  });
+
+  test('continues without throwing if chrome.storage.local.get or set throws', async () => {
+    const chrome = {
+      storage: {
+        local: {
+          get: () => { throw new Error('storage restricted'); },
+          set: () => { throw new Error('QUOTA_BYTES exceeded'); },
+        },
+      },
+    };
+
+    const { StashLog, sandbox } = loadStashLog({ chrome });
+    expect(() => sandbox.console.log('still works')).not.toThrow();
+    expect(() => StashLog.noteError('handled failure', '', 'test')).not.toThrow();
+
+    const snap = await StashLog.snapshot();
+    expect(snap.logs.map((l) => l.msg)).toEqual(['still works']);
+    expect(snap.lastError.message).toBe('handled failure');
+  });
+});
+
+describe('shared logbuffer.js parity between web/ and extension/', () => {
+  test('extension/logbuffer.js is byte-for-byte identical to web/logbuffer.js (run `npm run sync:firefox-extension`)', () => {
+    const webContents = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'logbuffer.js'));
+    const extContents = fs.readFileSync(path.join(__dirname, '..', '..', 'extension', 'logbuffer.js'));
+    expect(extContents.equals(webContents)).toBe(true);
   });
 });

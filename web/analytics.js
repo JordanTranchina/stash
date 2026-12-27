@@ -1,16 +1,17 @@
-// Minimal usage-analytics client for the web app, save.html (mobile Quick
-// Save / PWA share target) and sw.js (Background Sync drain of queued
-// offline saves).
+// Canonical usage-analytics client for the web app, save.html (mobile Quick
+// Save / PWA share target), sw.js (Background Sync drain of queued offline
+// saves), and both browser extensions (synced into extension/analytics.js and
+// extension-firefox/analytics.js via `npm run sync:firefox-extension`).
 //
 // Posts directly to PostHog's HTTP capture API via fetch rather than loading
-// the official posthog-js SDK — keeps this identical to extension/analytics.js
-// (which can't load remote code under MV3) so save/read/sort events are
-// tracked the same way from every client. See extension/sentry-lite.js for
-// the fuller rationale behind hand-rolling a REST client instead.
+// the official posthog-js SDK (which MV3 extensions can't load remotely) so
+// save/read/sort events are tracked identically from every client. See
+// extension/sentry-lite.js for the fuller rationale behind hand-rolling a
+// REST client instead.
 //
-// Exposed on `self` so it works both in a page (self === window) and inside
-// the Service Worker (imported via importScripts) — same pattern as db.js
-// and save-lib.js.
+// Exposed on `self` so it works in a page (self === window), a Service Worker
+// (imported via importScripts), and a Firefox MV3 event page — same pattern
+// as db.js and save-lib.js.
 (function (root) {
   let host = null;
   let apiKey = null;

@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-function loadStashAnalytics() {
+function loadStashAnalytics(options = {}) {
   const code = fs.readFileSync(
     path.join(__dirname, '..', '..', 'web', 'analytics.js'),
     'utf8'
@@ -25,6 +25,9 @@ function loadStashAnalytics() {
     console: { info: (...a) => infoCalls.push(a) },
     fetch: (url, opts) => { fetchCalls.push({ url, opts }); return Promise.resolve(); },
   };
+  if ('CONFIG' in options) {
+    sandbox.CONFIG = options.CONFIG;
+  }
   vm.createContext(sandbox);
   vm.runInContext(code, sandbox);
   return { StashAnalytics: sandbox.self.StashAnalytics, infoCalls, fetchCalls };
@@ -63,5 +66,45 @@ describe('StashAnalytics.capture', () => {
     StashAnalytics.identify(null);
     StashAnalytics.capture('signed_out');
     expect(JSON.parse(fetchCalls[0].opts.body).distinct_id).toBe('stash-user');
+  });
+});
+
+describe('StashAnalytics CONFIG self-initialization', () => {
+  test('self-initializes when global CONFIG defines POSTHOG_API_KEY', () => {
+    const { StashAnalytics, fetchCalls } = loadStashAnalytics({
+      CONFIG: { POSTHOG_API_KEY: 'phc_auto', POSTHOG_HOST: 'https://eu.i.posthog.com/' },
+    });
+    StashAnalytics.capture('extension_saved');
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0].url).toBe('https://eu.i.posthog.com/capture/');
+    expect(JSON.parse(fetchCalls[0].opts.body).api_key).toBe('phc_auto');
+  });
+
+  test('stays a no-op for POST when CONFIG.POSTHOG_API_KEY is blank', () => {
+    const { StashAnalytics, infoCalls, fetchCalls } = loadStashAnalytics({
+      CONFIG: { POSTHOG_API_KEY: '', POSTHOG_HOST: 'https://us.i.posthog.com' },
+    });
+    StashAnalytics.capture('extension_saved');
+    expect(infoCalls).toHaveLength(1);
+    expect(fetchCalls).toHaveLength(0);
+  });
+
+  test('explicit init() after CONFIG self-initialization stays idempotent', () => {
+    const { StashAnalytics, fetchCalls } = loadStashAnalytics({
+      CONFIG: { POSTHOG_API_KEY: 'phc_auto', POSTHOG_HOST: 'https://us.i.posthog.com' },
+    });
+    StashAnalytics.init('phc_auto', 'https://us.i.posthog.com');
+    StashAnalytics.capture('background_ready');
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0].url).toBe('https://us.i.posthog.com/capture/');
+    expect(JSON.parse(fetchCalls[0].opts.body).api_key).toBe('phc_auto');
+  });
+});
+
+describe('shared analytics.js parity between web/ and extension/', () => {
+  test('extension/analytics.js is byte-for-byte identical to web/analytics.js (run `npm run sync:firefox-extension`)', () => {
+    const webContents = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'analytics.js'));
+    const extContents = fs.readFileSync(path.join(__dirname, '..', '..', 'extension', 'analytics.js'));
+    expect(extContents.equals(webContents)).toBe(true);
   });
 });
