@@ -364,6 +364,127 @@ describe('Search without a session (STASH-N)', () => {
   });
 });
 
+describe('Capture Tools in Settings and Add URL modal', () => {
+  beforeEach(async () => {
+    await page.goto(INDEX_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => window.stashApp && window.stashApp.authBootstrapped);
+    await page.evaluate(() => {
+      document.getElementById('auth-screen').classList.add('hidden');
+      document.getElementById('main-screen').classList.remove('hidden');
+      window.stashApp.user = { id: 'test-user', email: 'me@example.com' };
+      // Mock save_tokens lookup for Share Sheet modal
+      window.stashApp.supabase.from = (table) => ({
+        select: () => ({
+          eq: () => ({
+            single: async () => {
+              if (table === 'save_tokens') {
+                return { data: { token: 'test-save-token-123' }, error: null };
+              }
+              return { data: null, error: null };
+            },
+          }),
+          order: async () => ({ data: [], error: null }),
+        }),
+      });
+      window.stashApp.setView('settings');
+    });
+  });
+
+  test('places Capture Tools between General and Appearance with all four tools', async () => {
+    const headings = await page.$$eval('#settings-list .settings-section > h3', (els) =>
+      els.map((el) => el.textContent.trim())
+    );
+    expect(headings.slice(0, 3)).toEqual(['General', 'Capture Tools', 'Appearance']);
+
+    const toolTitles = await page.$$eval('#capture-tools-section .capture-tool-title', (els) =>
+      els.map((el) => el.textContent.trim())
+    );
+    expect(toolTitles).toEqual([
+      'Chrome Extension',
+      'Firefox Extension',
+      'Bookmarklet',
+      'Set Up Share Sheet Save',
+    ]);
+  });
+
+  test('configures Chrome and Firefox download links and toggles collapsible install guides', async () => {
+    const links = await page.evaluate(() => ({
+      chromeHref: document.getElementById('chrome-extension-download-link').getAttribute('href'),
+      firefoxHref: document.getElementById('firefox-extension-download-link').getAttribute('href'),
+      expectedChrome: CONFIG.CHROME_EXTENSION_URL,
+      expectedFirefox: CONFIG.FIREFOX_EXTENSION_URL,
+      chromeGuideHidden: document.getElementById('chrome-install-guide').classList.contains('hidden'),
+      firefoxGuideHidden: document.getElementById('firefox-install-guide').classList.contains('hidden'),
+    }));
+
+    expect(links.chromeHref).toBe(links.expectedChrome);
+    expect(links.firefoxHref).toBe(links.expectedFirefox);
+    expect(links.chromeGuideHidden).toBe(true);
+    expect(links.firefoxGuideHidden).toBe(true);
+
+    // Toggle Chrome install guide open and closed
+    await page.click('#chrome-guide-info-btn');
+    expect(await page.$eval('#chrome-install-guide', (e) => e.classList.contains('hidden'))).toBe(false);
+    expect(await page.$eval('#chrome-guide-info-btn', (e) => e.getAttribute('aria-expanded'))).toBe('true');
+
+    await page.click('#chrome-guide-toggle-btn');
+    expect(await page.$eval('#chrome-install-guide', (e) => e.classList.contains('hidden'))).toBe(true);
+
+    // Toggle Firefox install guide open
+    await page.click('#firefox-guide-info-btn');
+    expect(await page.$eval('#firefox-install-guide', (e) => e.classList.contains('hidden'))).toBe(false);
+    expect(await page.$eval('#firefox-install-guide', (e) => e.textContent)).toContain('about:debugging');
+  });
+
+  test('links Bookmarklet to bookmarklet.html in a new tab', async () => {
+    const bookmarkletLink = await page.evaluate(() => {
+      const el = document.getElementById('bookmarklet-settings-link');
+      return {
+        href: el.getAttribute('href'),
+        target: el.getAttribute('target'),
+      };
+    });
+    expect(bookmarkletLink.href).toBe('bookmarklet.html');
+    expect(bookmarkletLink.target).toBe('_blank');
+  });
+
+  test('opens Share Sheet Save modal with Get the Shortcut visible and manual steps collapsed', async () => {
+    await page.$eval('#share-token-settings-btn', (el) => el.scrollIntoView({ block: 'center' }));
+    await page.click('#share-token-settings-btn');
+    await page.waitForFunction(() => !document.getElementById('share-token-modal').classList.contains('hidden'));
+
+    const state = await page.evaluate(() => ({
+      shortcutHidden: document.getElementById('share-token-get-shortcut').classList.contains('hidden'),
+      shortcutHref: document.getElementById('share-token-get-shortcut-link').getAttribute('href'),
+      expectedUrl: CONFIG.IOS_SHORTCUT_URL,
+      manualOpen: document.querySelector('#share-token-modal .share-token-manual').open,
+    }));
+
+    expect(state.shortcutHidden).toBe(false);
+    expect(state.shortcutHref).toBe(state.expectedUrl);
+    expect(state.manualOpen).toBe(false);
+  });
+
+  test('Add URL modal links to Capture Tools and bookmarklet', async () => {
+    await page.evaluate(() => {
+      window.stashApp.setView('all');
+      window.stashApp.showAddUrlModal();
+    });
+
+    const bookmarkletHref = await page.$eval('#add-url-bookmarklet-link', (el) => el.getAttribute('href'));
+    expect(bookmarkletHref).toBe('bookmarklet.html');
+
+    await page.click('#add-url-capture-tools-link');
+    const afterClick = await page.evaluate(() => ({
+      modalHidden: document.getElementById('add-url-modal').classList.contains('hidden'),
+      settingsHidden: document.getElementById('settings-view').classList.contains('hidden'),
+    }));
+
+    expect(afterClick.modalHidden).toBe(true);
+    expect(afterClick.settingsHidden).toBe(false);
+  });
+});
+
 describe('Article audio', () => {
   const content = 'A sentence of the article. '.repeat(20);
 

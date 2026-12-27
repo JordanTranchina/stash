@@ -654,6 +654,14 @@ class StashApp {
     // Add URL Modal (manually ingest a single link)
     const addUrlModal = document.getElementById('add-url-modal');
 
+    document.getElementById('add-url-capture-tools-link')?.addEventListener('click', () => {
+      this.hideAddUrlModal();
+      this.setView('settings');
+      document.getElementById('capture-tools-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    this.initCaptureTools();
+
     document.getElementById('header-add-btn')?.addEventListener('click', () => {
       this.showAddUrlModal();
     });
@@ -3331,6 +3339,74 @@ class StashApp {
       status.classList.remove('hidden');
       saveBtn.disabled = false;
       saveBtn.textContent = 'Save';
+    }
+  }
+
+  // Capture Tools (Settings > Capture Tools: browser extensions, bookmarklet, iOS Share Sheet)
+  initCaptureTools() {
+    const version = (typeof CONFIG !== 'undefined' && CONFIG.EXTENSION_VERSION) || '';
+    const tools = [
+      {
+        rowId: 'chrome-extension-row',
+        linkId: 'chrome-extension-download-link',
+        metaId: 'chrome-extension-meta',
+        guideId: 'chrome-install-guide',
+        toggleIds: ['chrome-guide-toggle-btn', 'chrome-guide-info-btn'],
+        url: typeof CONFIG !== 'undefined' ? CONFIG.CHROME_EXTENSION_URL : '',
+      },
+      {
+        rowId: 'firefox-extension-row',
+        linkId: 'firefox-extension-download-link',
+        metaId: 'firefox-extension-meta',
+        guideId: 'firefox-install-guide',
+        toggleIds: ['firefox-guide-toggle-btn', 'firefox-guide-info-btn'],
+        url: typeof CONFIG !== 'undefined' ? CONFIG.FIREFOX_EXTENSION_URL : '',
+      },
+    ];
+
+    for (const tool of tools) {
+      const row = document.getElementById(tool.rowId);
+      const link = document.getElementById(tool.linkId);
+      const meta = document.getElementById(tool.metaId);
+      const guide = document.getElementById(tool.guideId);
+      const toggles = tool.toggleIds
+        .map((id) => document.getElementById(id))
+        .filter(Boolean);
+
+      if (meta && version) {
+        meta.textContent = `v${version} · GitHub Release`;
+      }
+
+      if (link) {
+        if (tool.url) {
+          link.href = tool.url;
+        } else {
+          row?.classList.add('hidden');
+          guide?.classList.add('hidden');
+          continue;
+        }
+      }
+
+      const setGuideOpen = (open) => {
+        if (!guide) return;
+        guide.classList.toggle('hidden', !open);
+        for (const btn of toggles) {
+          btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+      };
+
+      for (const btn of toggles) {
+        btn.addEventListener('click', () => {
+          const isOpen = guide ? !guide.classList.contains('hidden') : false;
+          setGuideOpen(!isOpen);
+        });
+      }
+
+      // Auto-reveal the 3-step install instructions when the user starts a download
+      // so they immediately see how to load the unpacked zip.
+      link?.addEventListener('click', () => {
+        setGuideOpen(true);
+      });
     }
   }
 

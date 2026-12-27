@@ -37,11 +37,18 @@ const CONFIG = {
   // or 'https://eu.i.posthog.com' (EU cloud) — match your project's region.
   POSTHOG_HOST: 'https://us.i.posthog.com',
 
+  // Browser extension release metadata and download URLs (Settings > Capture Tools).
+  // Kept here so future Chrome Web Store / Firefox Add-ons URLs can replace the
+  // GitHub Release zip links without changing UI markup.
+  EXTENSION_VERSION: '1.1.1',
+  CHROME_EXTENSION_URL: 'https://github.com/JordanTranchina/stash/releases/download/extension-v1.1.1/stash-chrome-extension-v1.1.1.zip',
+  FIREFOX_EXTENSION_URL: 'https://github.com/JordanTranchina/stash/releases/download/extension-v1.1.1/stash-firefox-extension-v1.1.1.zip',
+
   // iCloud link to the "Save to Stash" Apple Shortcut template (see
   // ios-shortcut/README.md). The Shortcut already has this instance's
   // SUPABASE_URL/SUPABASE_ANON_KEY baked in and asks the installer for only
   // one thing — their own save token — via a built-in Shortcuts "import
   // question". Settings > iOS Share Sheet links here when set. Leave blank
   // to fall back to the manual, build-it-yourself steps in that guide.
-  IOS_SHORTCUT_URL: '',
+  IOS_SHORTCUT_URL: 'https://www.icloud.com/shortcuts/c72d992550e649c4997e50ded89449fb',
 };
