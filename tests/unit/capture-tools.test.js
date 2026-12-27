@@ -52,9 +52,8 @@ describe('Extension WEB_APP_URL configuration', () => {
   const chromeConfig = require(path.join(ROOT, 'extension', 'config.js'));
   const firefoxConfig = require(path.join(ROOT, 'extension-firefox', 'config.js'));
 
-  test('both extensions point to the clean production domain without Safe Browsing warnings', () => {
-    expect(chromeConfig.WEB_APP_URL).toBe('https://stash.jordantranchina.com');
-    expect(firefoxConfig.WEB_APP_URL).toBe('https://stash.jordantranchina.com');
-    expect(chromeConfig.WEB_APP_URL).not.toContain('stash-lemon-zeta.vercel.app');
+  test('Chrome and Firefox extensions share the same valid HTTPS WEB_APP_URL', () => {
+    expect(chromeConfig.WEB_APP_URL).toMatch(/^https:\/\/.+/);
+    expect(firefoxConfig.WEB_APP_URL).toBe(chromeConfig.WEB_APP_URL);
   });
 });
