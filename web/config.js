@@ -40,9 +40,9 @@ const CONFIG = {
   // Browser extension release metadata and download URLs (Settings > Capture Tools).
   // Kept here so future Chrome Web Store / Firefox Add-ons URLs can replace the
   // GitHub Release zip links without changing UI markup.
-  EXTENSION_VERSION: '1.1.1',
-  CHROME_EXTENSION_URL: 'https://github.com/JordanTranchina/stash/releases/download/extension-v1.1.1/stash-chrome-extension-v1.1.1.zip',
-  FIREFOX_EXTENSION_URL: 'https://github.com/JordanTranchina/stash/releases/download/extension-v1.1.1/stash-firefox-extension-v1.1.1.zip',
+  EXTENSION_VERSION: '1.1.0',
+  CHROME_EXTENSION_URL: 'https://github.com/JordanTranchina/stash/releases/download/extension-v1.1.0/stash-chrome-extension-v1.1.0.zip',
+  FIREFOX_EXTENSION_URL: 'https://github.com/JordanTranchina/stash/releases/download/extension-v1.1.0/stash-firefox-extension-v1.1.0.zip',
 
   // iCloud link to the "Save to Stash" Apple Shortcut template (see
   // ios-shortcut/README.md). The Shortcut already has this instance's
